@@ -371,8 +371,8 @@ Per-model image, video and music recipes, each in its own ComfyUI runtime, are d
 Per-model NVIDIA speech and transcription recipes are documented in [Spark audio](spark-audio.md).
 ## Atlas SparkGLM
 
-`linux-nvidia-dgx-spark-glm53-atlas` installs SparkGLM 0.3.6, as republished
-on 2026-11-25 (engine Enntity/atlas `spark` @ `6bb95b52`), as
+`linux-nvidia-dgx-spark-glm53-atlas` installs SparkGLM 0.3.7 (engine
+Enntity/atlas `spark` @ `4d9cccfbb`) as
 `glm-5.3-flash-atlas`, serving `nvidia/GLM-5.3-Flash-FP4-Local` as published.
 Three [options](#plan-contract) pick the deployment:
 
@@ -395,7 +395,7 @@ lloom runtime-start glm53-flash-atlas-cluster
 in place of the GLM checkpoint: a calibrated NVFP4 quantization of
 `internlm/Sage-S2.1-Flash` (MIT), 179 GB, laid out as this engine loads it. It
 takes text, images and video; Sage's scientific-input projectors are not
-included. The option is in versions 7 and 8 only, because 0.3.6 is the first
+included. The option is in versions 7, 8 and 9 only, because 0.3.6 is the first
 release that returns Sage's forced tool calls as tool calls. The values are
 SparkGLM's own `./start.sh --model` names. Version 7 and version 8 before
 2026-11-25 spelled them `glm53-flash` and `sage-s21-flash`; those names still
@@ -421,8 +421,8 @@ select the same checkpoints, typed or remembered from an earlier install.
   verified against the pinned revision. The drafters were trained on
   GLM-5.3-Flash, not on Sage.
 
-Version 8 (SparkGLM 0.3.6 as republished) is the current version since
-2026-11-25. Versions 2 to 7 (0.3.1 to 0.3.6 as first published) are archived
+Version 9 (SparkGLM 0.3.7) is the current version since 2026-12-01. Versions 2
+to 8 (0.3.1 to 0.3.6 as republished) are archived
 and install with `--recipe-version N`; they
 are described below in order. A host that already has the recipe installed
 keeps the options it was installed with, so its drafter changes only if
@@ -600,11 +600,11 @@ recipe sets 0.88 and 114 GB, because two Sparks of that chain host other
 services; Strict mode and images were not run on four Sparks. Receipts:
 [sparkglm results/2026-11-18-0.3.6-promotion](https://github.com/Enntity/sparkglm/tree/main/results/2026-11-18-0.3.6-promotion).
 
-Version 8, the current version, installs SparkGLM 0.3.6 as republished on
-2026-11-25:
+Version 8, current from 2026-11-25 to 2026-12-01, installs SparkGLM 0.3.6 as
+republished on 2026-11-25:
 
 ```sh
-lloom setup --recipe linux-nvidia-dgx-spark-glm53-atlas --additive --apply --yes
+lloom setup --recipe linux-nvidia-dgx-spark-glm53-atlas --recipe-version 8 --additive --apply --yes
 ```
 
 Its pins are `backends/atlas-sparkglm/pins-0.3.6-7880aee26de2.json`: Enntity/sparkglm
@@ -619,6 +619,24 @@ build-time attestation test with no change to serving code, so the image's
 full-suite release check passes. Checkpoints, drafters, profiles and options
 are version 7's. On 2026-11-25 the image resolved an unset mode to Spark with
 the DFlash2 drafter; it was not run on a pair, because the pairs were serving.
+
+Version 9, the current version, installs SparkGLM 0.3.7:
+
+```sh
+lloom setup --recipe linux-nvidia-dgx-spark-glm53-atlas --additive --apply --yes
+```
+
+Its pins are `backends/atlas-sparkglm/pins-0.3.7.json`: Enntity/sparkglm `v0.3.7`
+(`96bbc89e`, install tree `e7a4ddf3f99e`), engine Enntity/atlas `spark` @
+`4d9cccfbb`, and image `ghcr.io/enntity/atlas-sparkglm@sha256:f4e84be0f37e…`
+(also tagged `:0.3.7` and `:e7a4ddf3f99e`). Checkpoints, drafters, profiles and
+options are unchanged from version 8. Qualified at TP-2 on 2026-12-01 in Spark
+mode (109/109 live checks, 36/36 guard log, 40/40 arithmetic, 9/12 24K needles,
+8/8 C8 batch invariance on `8x128k` at 98.23 tok/s, 40 s boot, 169,130 KV
+blocks, and SparkModelBench v0.3.7: code 70.04, prose 40.23, structured 93.34
+tok/s, staggered C4 median wall 42.77 s, 8K-256K cold prefill 3,040-3,278 tok/s)
+and Strict mode (40/40 arithmetic, 8/8 arith/structured/image, 248,222 KV
+blocks). TP-4 live hardware qualification is pending.
 
 The per-size recipes `linux-nvidia-dgx-spark-2x-glm53-atlas` (described below)
 and `linux-nvidia-dgx-spark-4x-glm53-atlas-tp4` (the
