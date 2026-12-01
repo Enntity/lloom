@@ -384,24 +384,55 @@ test('version 8 is SparkGLM 0.3.6 as republished: version 7 with the pins, image
   }
 });
 
-test('the current version is 8, SparkGLM 0.3.6 as republished, and earlier versions install by number', async () => {
+test('version 9 is SparkGLM 0.3.7: version 8 with the pins, image and engine swapped', async () => {
+  const v8 = await loadRecipeVersion(recipeId, 8);
+  const v9 = await loadRecipeVersion(recipeId, 9);
+  assert.equal(v9.version, 9);
+  assert.match(v9.name, /SparkGLM 0\.3\.7\)/);
+  assert.deepEqual(validateRecipe(v9, {}, { checkLocalReferences: false }), []);
+  assert.deepEqual(recipeOptionCombinations(v9), recipeOptionCombinations(v8));
+  const before = loadPins(path.join(root, 'backends/atlas-sparkglm/pins-0.3.6-7880aee26de2.json'));
+  const next = loadPins(path.join(root, 'backends/atlas-sparkglm/pins-0.3.7.json'));
+  assert.deepEqual(verifyPins(next), []);
+  assert.equal(next.engine.commit, '4d9cccfbb34dab22d45f0fd8e59543e2fdcefe9f');
+  assert.equal(next.source.revision, '96bbc89e911f06484970bb199710d9dcdf3eb1ed');
+  assert.equal(next.image.tag, `ghcr.io/enntity/atlas-sparkglm:${next.source.installTree.slice(0, 12)}`);
+  assert.notEqual(next.image.reference, before.image.reference);
+  assert.deepEqual(next.model, before.model);
+  assert.deepEqual(next.models, before.models);
+  assert.deepEqual(profilePathsOf(next), profilePathsOf(before));
+  assert.deepEqual(next.drafters, before.drafters);
+  for (const options of recipeOptionCombinations(v8)) {
+    const swapped = JSON.stringify(installed(applyRecipeOptions(v8, options)))
+      .replaceAll('pins-0.3.6-7880aee26de2.json', 'pins-0.3.7.json')
+      .replaceAll(before.image.reference, next.image.reference);
+    assert.deepEqual(installed(applyRecipeOptions(v9, options)), JSON.parse(swapped), JSON.stringify(options));
+    for (const member of members(applyRecipeOptions(v9, options))) {
+      assert.equal(member.runtimeSettings.bootstrap.image, next.image.reference);
+      assert.ok(member.runtimeSettings.bootstrap.createArgs.includes('SPARKGLM_MODE=spark'));
+    }
+  }
+});
+
+test('the current version is 9, SparkGLM 0.3.7, and earlier versions install by number', async () => {
   const current = await loadRecipeById(recipeId);
-  assert.equal(current.version, 8);
-  assert.deepEqual(current, await loadRecipeVersion(recipeId, 8));
+  assert.equal(current.version, 9);
+  assert.deepEqual(current, await loadRecipeVersion(recipeId, 9));
   assert.doesNotMatch(JSON.stringify(current), /Candidate:|candidate\)/);
-  const manifest = loadPins(path.join(root, 'backends/atlas-sparkglm/pins-0.3.6-7880aee26de2.json'));
+  const manifest = loadPins(path.join(root, 'backends/atlas-sparkglm/pins-0.3.7.json'));
   assert.doesNotMatch(manifest.note, /Candidate:/);
   // Without options it installs a pair with the reference drafter.
   const plain = applyRecipeOptions(current, {});
   assert.equal(members(plain).length, 2);
   assert.match(envOf(plain).DRAFTER_PATH, /incoai--GLM-5\.3-Flash-DFlash2$/);
   assert.match(envOf(plain).MODEL_PATH, /nvidia--GLM-5\.3-Flash-FP4-Local$/);
-  for (const version of [2, 3, 4, 5, 6, 7]) assert.equal((await loadRecipeVersion(recipeId, version)).version, version);
+  for (const version of [2, 3, 4, 5, 6, 7, 8])
+    assert.equal((await loadRecipeVersion(recipeId, version)).version, version);
 });
 
 test('--model serves another pinned checkpoint of the same architecture and changes nothing else', async () => {
   const current = await loadRecipeById(recipeId);
-  const manifest = loadPins(path.join(root, 'backends/atlas-sparkglm/pins-0.3.6-7880aee26de2.json'));
+  const manifest = loadPins(path.join(root, 'backends/atlas-sparkglm/pins-0.3.7.json'));
   assert.deepEqual(verifyPins(manifest), []);
   assert.equal(current.selectedOptions.model, 'glm-5.3-flash');
   // The values are the products' own --model names (SparkGLM ./start.sh --model).

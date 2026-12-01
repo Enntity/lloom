@@ -1,0 +1,57 @@
+{
+  "manifestVersion": 1,
+  "status": "final",
+  "note": "Pin manifest for SparkGLM 0.3.7, recipe linux-nvidia-dgx-spark-glm53-atlas version 9. Product: Enntity/sparkglm main 96bbc89e (tag v0.3.7, install tree e7a4ddf3f99e). Engine: Enntity/atlas spark 4d9cccfbb (Atlas-Inf main cb4dcf9a7 plus opt/sparkglm-20261130 Phases 1-4: split-head greedy fast-path, batched DFlash2, zero-sync RDMA commands, UMA verify readback, GLM-5 memory diet and fast cold start, 64-row decode invariance, empty-slab MMA skip, TP-2 VerifyPieces under --kv-shard plus multi-owner LongVerifyPieces, FP32-partial shared-expert TP split in Spark mode, TP-2 compact+beside index split, 2-pass bit-exact radix top-k, shared W8A8 activation quantization, zero-copy MLA KV write, and tc_pipe sparse prefill across 2K-1M). Checkpoints, drafters and profiles are those of 0.3.6. image.reference is the GHCR manifest digest, also tagged ghcr.io/enntity/atlas-sparkglm:0.3.7 and :e7a4ddf3f99e. Qualified at TP-2 on 2026-12-01 in Spark mode (109/109 live checks, 36/36 guard log, 40/40 arithmetic, 9/12 24K needles, 8/8 C8 batch invariance, and SparkModelBench v0.3.7: code 70.04, prose 40.23, structured 93.34 tok/s, C4 wall 42.77 s, 8K-256K prefill 3,040-3,278 tok/s) and Strict mode (40/40 arithmetic, 8/8 arith/structured/image); TP-4 live hardware qualification pending.",
+  "source": {
+    "repo": "Enntity/sparkglm",
+    "revision": "96bbc89e911f06484970bb199710d9dcdf3eb1ed",
+    "installTree": "e7a4ddf3f99ed9da8b8dce78e6cc5b077094821d",
+    "cloneUrl": "https://github.com/Enntity/sparkglm.git",
+    "buildScript": "install/build.sh"
+  },
+  "engine": {
+    "repo": "Enntity/atlas",
+    "branch": "spark",
+    "commit": "4d9cccfbb34dab22d45f0fd8e59543e2fdcefe9f"
+  },
+  "image": {
+    "reference": "ghcr.io/enntity/atlas-sparkglm@sha256:f4e84be0f37e15f5e96850be0a2643ba104bbca890df2aef1779c17ae262f839",
+    "tag": "ghcr.io/enntity/atlas-sparkglm:e7a4ddf3f99e",
+    "label": "io.enntity.sparkglm.install-tree",
+    "entrypoint": "/opt/atlas/serve.py",
+    "profilePaths": [
+      "/opt/atlas/profiles/4x1m.json",
+      "/opt/atlas/profiles/8x128k.json",
+      "/opt/atlas/profiles/4x1m-tp4.json"
+    ],
+    "architecture": "arm64"
+  },
+  "model": {
+    "repo": "nvidia/GLM-5.3-Flash-FP4-Local",
+    "revision": "76348ddb2be2e35e39ecfc00e75dc07703f4f3d5"
+  },
+  "models": {
+    "glm-5.3-flash": {
+      "repo": "nvidia/GLM-5.3-Flash-FP4-Local",
+      "revision": "76348ddb2be2e35e39ecfc00e75dc07703f4f3d5"
+    },
+    "sage-s2.1-flash": {
+      "repo": "Enntity/Sage-S2.1-Flash-NVFP4",
+      "revision": "6967e49571a951ac0c71bb554eeeca365e838130"
+    }
+  },
+  "drafters": {
+    "v81": {
+      "repo": "Enntity/GLM-5.3-Flash-DFlash2-enntity",
+      "revision": "ee5ed56e3ed2e59fd2d5177fe6773b2f6fb4aa80"
+    },
+    "v80": {
+      "repo": "Enntity/GLM-5.3-Flash-DFlash2-enntity-v80",
+      "revision": "8416cdfbf4cfb302b86a058cb5f5b89f891350c0"
+    },
+    "dflash2": {
+      "repo": "incoai/GLM-5.3-Flash-DFlash2",
+      "revision": "6cc6c481eee930a5139619ed919f78726371adbc"
+    }
+  }
+}
