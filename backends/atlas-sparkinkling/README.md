@@ -1,6 +1,6 @@
 # Atlas SparkInkling under LLooM
 
-LLooM-managed SparkInkling 0.5.1 lane: Thinking Machines'
+LLooM-managed SparkInkling 0.5.6 lane: Thinking Machines'
 [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) on one
 NVIDIA DGX Spark, served by the Atlas engine with incoai's DFlash2 drafter,
 1,048,576-token requests (window-bounded KV), prefix caching, reasoning, tool
@@ -8,19 +8,19 @@ calls and image input (no video).
 This directory is **MIT orchestration only**: no
 Atlas engine source is committed here. The engine image is built from
 `Enntity/sparkinkling` at the revision pinned in
-`pins-0.5.1.json` (`main`, tag `v0.5.1`) by that repository's
+`pins-0.5.6.json` (`main`, tag `v0.5.6`) by that repository's
 `install/build.sh` and published as
-`ghcr.io/enntity/atlas-sparkinkling:<install tree>` (also `:0.5.1`). The
+`ghcr.io/enntity/atlas-sparkinkling:<install tree>` (also `:0.5.6`). The
 recipe's `--weights` option defaults to `spark`. The recipe is
 `linux-nvidia-dgx-spark-inkling2-mini-atlas`.
 
 ## Layout
 
-- `pins-0.5.1.json`: the pin manifest (recipe version 5;
+- `pins-0.5.6.json`: the pin manifest (recipe version 6; `pins-0.5.1.json`,
   `pins-0.5.0-a9fac42abe15.json`, `pins-0.5.0.json`, `pins-0.4.2.json` and
-  `pins-0.4.1.json` stay for the archived versions 4, 3, 2 and 1).
+  `pins-0.4.1.json` stay for the archived versions 5, 4, 3, 2 and 1).
   SparkInkling source revision and its `install/` git tree, the engine commit
-  (`Enntity/atlas` `inkling2/rc-0.5.1-20261126` at `a4dbba37810f`, which
+  (`Enntity/atlas` `inkling2/rc-0.5.6-20261201` at `393c70853863`, which
   carries an opt-in LoopCD the recipe leaves off), the image
   by GHCR manifest digest with the tag kept as metadata, the install-tree
   label, the checkpoint, overlay and DFlash2 drafter revisions, and
@@ -63,20 +63,30 @@ recipe's `--weights` option defaults to `spark`. The recipe is
 
 ## Modes
 
-| Mode                | Profile   | Requests x tokens | GPU memory utilization | Reserved |
-| ------------------- | --------- | ----------------- | ---------------------- | -------- |
-| `saver`             | `saver`   | 8 x 786,432       | 0.50                   | 66 GB    |
-| `default` (default) | `default` | 8 x 1,048,576     | 0.80                   | 104 GB   |
-| `max`               | `max`     | 32 x 1,048,576    | 0.85                   | 110 GB   |
+| Mode                | Profile    | Requests x tokens | GPU memory utilization | Reserved |
+| ------------------- | ---------- | ----------------- | ---------------------- | -------- |
+| `saver`             | `saver`    | 8 x 1,048,576     | 0.60                   | 80 GB    |
+| `default` (default) | `default`  | 8 x 1,048,576     | 0.80                   | 104 GB   |
+| `max`               | `max`      | 32 x 1,048,576    | 0.90                   | 114 GB   |
+| `swarm`             | `swarm`    | 48 x 262,144      | 0.90                   | 114 GB   |
+| `swarm128`          | `swarm128` | 128 x 131,072     | 0.90                   | 114 GB   |
+
+`swarm` is for multi-turn agent swarms: 48 requests decode at once and the
+engine keeps 96 paused conversations prefix-cache-warm, so agents that stop
+for a tool call resume without a re-read. `swarm128` is for the widest
+fan-out: 128 requests decode at once, 64 paused conversations stay warm. LLooM
+admits as many requests as the mode has live slots and queues as many again.
+`max`, `swarm` and `swarm128` are for a Spark that runs nothing else.
 
 The profiles in the image own the utilization; the reservations are estimates
-(peak host memory per mode was not measured).
+set from the host memory the 0.5.6 release run saw free while serving.
 
 ## Installation
 
 ```sh
 lloom setup --recipe linux-nvidia-dgx-spark-inkling2-mini-atlas --additive --apply --yes
 lloom setup --recipe linux-nvidia-dgx-spark-inkling2-mini-atlas --weights spark --mode max --additive --apply --yes
+lloom setup --recipe linux-nvidia-dgx-spark-inkling2-mini-atlas --mode swarm --additive --apply --yes
 ```
 
 The recipe is additive: it sets no default model and adds no aliases. Setup
@@ -89,7 +99,7 @@ README kept for attribution), `pull-atlas-image` (`install.sh`),
 
 ## Container contract
 
-LLooM mirrors SparkInkling 0.5.1's `start.sh`: host network and IPC, 16 GiB
+LLooM mirrors SparkInkling 0.5.6's `start.sh`: host network and IPC, 16 GiB
 shm, `--memory 114g` (a GB10 that runs out of shared memory hangs instead of
 killing a process), all GPUs, `no-new-privileges`, a 60 s stop timeout, every
 model directory mounted read-only at its own path, and the CUDA cache.

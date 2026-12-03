@@ -1,0 +1,42 @@
+{
+  "manifestVersion": 1,
+  "status": "final",
+  "note": "Pin manifest for SparkInkling 0.5.6 (released 2026-12-01), recipe linux-nvidia-dgx-spark-inkling2-mini-atlas version 6: the same model, drafter, overlay and prepare tools as 0.5.1 on a faster engine (multi-sequence prefill, batched DFlash2 drafting for up to 128 live requests, sliding-window snapshot pins set apart from live slots), with two new profiles for agent swarms, swarm and swarm128; Spark mode is the product default and LoopCD is an opt-in the recipe leaves off. Image built from Enntity/sparkinkling main at the pinned revision (8,880 engine tests passed); its measurements and checks are in that repository's results/2026-12-01-release-0.5.6. image.reference is the GHCR manifest digest; the tag is the first 12 characters of the install/ tree.",
+  "source": {
+    "repo": "Enntity/sparkinkling",
+    "revision": "68b95ec4ee70191e0a9d698447fafdc9dda85add",
+    "installTree": "7912e49a6796c69db6f69e5f1d628ad0c273be61",
+    "cloneUrl": "https://github.com/Enntity/sparkinkling.git",
+    "buildScript": "install/build.sh"
+  },
+  "engine": {
+    "repo": "Enntity/atlas",
+    "branch": "inkling2/rc-0.5.6-20261201",
+    "commit": "393c70853863e2d3c96aa96d78edb1d87c6ec3bf"
+  },
+  "image": {
+    "reference": "ghcr.io/enntity/atlas-sparkinkling@sha256:b04155731cbbefa89b8aae473b54618038b5fa2173f582e9dc35e61f32011a48",
+    "tag": "ghcr.io/enntity/atlas-sparkinkling:7912e49a6796",
+    "label": "io.enntity.sparkinkling.install-tree",
+    "entrypoint": "/opt/atlas/serve.py",
+    "profilePath": "/opt/atlas/profiles/default.json",
+    "architecture": "arm64"
+  },
+  "model": {
+    "repo": "thinkingmachines/Inkling-2-Mini",
+    "revision": "ed40e7da625f594fc9c4990f5f66be24873c22d7"
+  },
+  "overlay": {
+    "repo": "Enntity/Inkling-2-Mini-Spark-NVFP4",
+    "revision": "e9df93dceea2fbf0927caf178104e868452a6292"
+  },
+  "dflash2": {
+    "repo": "incoai/Inkling-2-Mini-DFlash2",
+    "revision": "4f9088ea66c21f2b99ed657d1941c306b03e84d2"
+  },
+  "prepareTool": {
+    "checkpoint.json": "7f1efd8b7bd4cffb124e46d45d443152b2b6d119df378d3ef2a67d1048bc4b4f",
+    "check_files.py": "4fddd82d84f23e7a02a0dfc28e036f655f8df5a0c250f85b06fe307bbb7c8ea1",
+    "spark_overlay.py": "18b398a459ff013833080876d10892e0aaf55eb8301fe5d45ef3f0f1df415b81"
+  }
+}

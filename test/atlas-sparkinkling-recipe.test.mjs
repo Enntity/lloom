@@ -64,7 +64,7 @@ assert.deepEqual(Object.keys(pins.prepareTool).sort(), [...PREPARE_TOOL_FILES].s
 assert.deepEqual(prepareToolFiles(pins), PREPARE_TOOL_FILES, '0.5.0 runs no DSpark tool');
 // a 0.4.x manifest (no dflash2 pin) still needs the DSpark tool's digest
 rejects({ ...pins, dflash2: undefined }, `prepareTool.${DSPARK_TOOL_FILE}`);
-for (const archived of ['pins-0.5.0-a9fac42abe15.json', 'pins-0.5.0.json', 'pins-0.4.2.json']) {
+for (const archived of ['pins-0.5.1.json', 'pins-0.5.0-a9fac42abe15.json', 'pins-0.5.0.json', 'pins-0.4.2.json']) {
   assert.deepEqual(
     verifyPins(loadPins(path.join(backendDir, archived))),
     [],
@@ -73,7 +73,7 @@ for (const archived of ['pins-0.5.0-a9fac42abe15.json', 'pins-0.5.0.json', 'pins
 }
 
 // ---- recipe -----------------------------------------------------------------
-assert.equal(recipe.version, 5);
+assert.equal(recipe.version, 6);
 assert.equal(recipe.backend.id, 'docker-atlas-sparkinkling');
 assert.equal(recipe.requirements.cluster, undefined, 'one Spark, no fabric');
 assert.equal(recipe.aliases, undefined, 'additive: no aliases');
@@ -165,9 +165,11 @@ const envOf = (runtime) => {
   );
 };
 const expected = {
-  saver: ['saver', 66, 8, 786432],
+  saver: ['saver', 80, 8, 1048576],
   default: ['default', 104, 8, 1048576],
-  max: ['max', 110, 32, 1048576]
+  max: ['max', 114, 32, 1048576],
+  swarm: ['swarm', 114, 48, 262144],
+  swarm128: ['swarm128', 114, 128, 131072]
 };
 assert.deepEqual(
   recipe.modes.map((mode) => mode.id),
