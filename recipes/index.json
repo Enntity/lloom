@@ -1416,7 +1416,7 @@
     {
       "id": "linux-nvidia-dgx-spark-inkling2-mini-atlas",
       "path": "linux-nvidia-dgx-spark-inkling2-mini-atlas.json",
-      "currentVersion": 5,
+      "currentVersion": 6,
       "versions": [
         {
           "version": 1,
@@ -1444,12 +1444,18 @@
         },
         {
           "version": 5,
+          "path": "archive/linux-nvidia-dgx-spark-inkling2-mini-atlas/v5.json",
+          "status": "archived",
+          "notes": "SparkInkling 0.5.1 a05e7fa10d33f17bbcc45f1d8776299d732afcea (install tree a96a89ab0b29), engine Enntity/atlas inkling2/rc-0.5.1-20261126 a4dbba37810ff4e54ece0a072aae77af69bb836d, image ghcr.io/enntity/atlas-sparkinkling@sha256:8f57001956cbb135dd9f5972f16938482400cfa56eb6d32f16225084c63697e2. Three modes (saver at 0.50 with 786,432-token requests, default, max at 0.85). Version 6 pins SparkInkling 0.5.6: the same weights and drafter on a faster engine that drafts for every live request, with swarm (48 live requests) and swarm128 (128) modes, saver at 0.60 with full-length requests and max at 0.90."
+        },
+        {
+          "version": 6,
           "path": "linux-nvidia-dgx-spark-inkling2-mini-atlas.json",
           "status": "current"
         }
       ],
-      "name": "DGX Spark Inkling 2 Mini Atlas (SparkInkling 0.5.1)",
-      "summary": "Thinking Machines' Inkling 2 Mini on one DGX Spark with SparkInkling's Atlas build, incoai's DFlash2 drafter and 1M-token requests: strict or spark weights; default, saver and max modes.",
+      "name": "DGX Spark Inkling 2 Mini Atlas (SparkInkling 0.5.6)",
+      "summary": "Thinking Machines' Inkling 2 Mini on one DGX Spark with SparkInkling's Atlas build, incoai's DFlash2 drafter and 1M-token requests: strict or spark weights; default, saver, max, swarm and swarm128 modes.",
       "tags": [
         "linux",
         "nvidia",

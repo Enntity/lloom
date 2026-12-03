@@ -3,8 +3,8 @@
   "schemaVersion": 1,
   "profile": "https://lloom.dev/profiles/interchange/v1",
   "id": "linux-nvidia-dgx-spark-inkling2-mini-atlas",
-  "name": "DGX Spark Inkling 2 Mini Atlas (SparkInkling 0.5.1)",
-  "version": 5,
+  "name": "DGX Spark Inkling 2 Mini Atlas (SparkInkling 0.5.6)",
+  "version": 6,
   "options": {
     "weights": {
       "description": "Which weights the engine serves: spark (the default) adds SparkInkling's calibrated NVFP4 overlay for decode; strict is the checkpoint as shipped.",
@@ -29,8 +29,8 @@
       }
     }
   },
-  "summary": "Thinking Machines' Inkling 2 Mini on one DGX Spark with SparkInkling 0.5.1's Atlas build: incoai's DFlash2 drafter, window-bounded KV with requests of up to 1048576 tokens (786432 in the saver mode), prefix caching. --weights spark (default) adds a calibrated NVFP4 overlay; --weights strict serves the checkpoint as shipped. Three modes: default (8 requests), saver (8 requests at half the GPU memory) and max (32 requests). Additive only: no default model, no aliases.",
-  "description": "This recipe installs SparkInkling 0.5.1 at the immutable product revision recorded in backends/atlas-sparkinkling/pins-0.5.1.json. The Atlas engine image is built from Enntity/sparkinkling by install/build.sh and published to GHCR; LLooM commits no engine source. Setup acquires thinkingmachines/Inkling-2-Mini, incoai/Inkling-2-Mini-DFlash2 (sha256-checked) and, with --weights spark, Enntity/Inkling-2-Mini-Spark-NVFP4 (sha256-checked) at pinned revisions, pulls the image by its manifest digest and verifies it, then runs SparkInkling's own install/check_files.py and spark_overlay.py, fetched at the pinned revision, digest-checked and run inside the image with no network: they check the checkpoint's, drafter's and overlay's weights against their pinned sha256 and, with --weights spark, assemble the Spark model directory beside the checkpoint. Setup remembers the weights it installed with.",
+  "summary": "Thinking Machines' Inkling 2 Mini on one DGX Spark with SparkInkling 0.5.6's Atlas build: incoai's DFlash2 drafter, window-bounded BF16 KV with requests of up to 1048576 tokens, prefix caching. --weights spark (default) adds a calibrated NVFP4 overlay; --weights strict serves the checkpoint as shipped. Five modes: default (8 requests), saver (8 requests at 0.60 of the GPU memory), max (32 requests), swarm (48 live requests of up to 262144 tokens with 96 paused conversations kept warm) and swarm128 (128 live requests of up to 131072 tokens). Additive only: no default model, no aliases.",
+  "description": "This recipe installs SparkInkling 0.5.6 at the immutable product revision recorded in backends/atlas-sparkinkling/pins-0.5.6.json. The Atlas engine image is built from Enntity/sparkinkling by install/build.sh and published to GHCR; LLooM commits no engine source. Setup acquires thinkingmachines/Inkling-2-Mini, incoai/Inkling-2-Mini-DFlash2 (sha256-checked) and, with --weights spark, Enntity/Inkling-2-Mini-Spark-NVFP4 (sha256-checked) at pinned revisions, pulls the image by its manifest digest and verifies it, then runs SparkInkling's own install/check_files.py and spark_overlay.py, fetched at the pinned revision, digest-checked and run inside the image with no network: they check the checkpoint's, drafter's and overlay's weights against their pinned sha256 and, with --weights spark, assemble the Spark model directory beside the checkpoint. Setup remembers the weights it installed with.",
   "license": {
     "id": "MIT",
     "name": "Recipe metadata, launcher and orchestration"
@@ -38,16 +38,16 @@
   "provenance": {
     "createdBy": "lloom",
     "generatedBy": "manual-curated",
-    "source": "SparkInkling 0.5.1: Enntity/sparkinkling a05e7fa10d33f17bbcc45f1d8776299d732afcea (main, tag v0.5.1, released 2026-11-27; install tree a96a89ab0b293c597474f0c402caf8ed968d0034), engine Enntity/atlas inkling2/rc-0.5.1-20261126 @ a4dbba37810ff4e54ece0a072aae77af69bb836d (AGPL-3.0-only, recorded in the image's /opt/atlas/source-manifest.json). Image ghcr.io/enntity/atlas-sparkinkling:a96a89ab0b29 (also :0.5.1), addressed by its GHCR manifest digest. Profiles default.json (0.80 GPU memory utilization, 8 sequences, 1048576 tokens), saver.json (0.50, 8, 786432) and max.json (0.85, 32, 1048576), all with BF16 KV (window-bounded), 8192-token prefill chunks and prefix caching. Model thinkingmachines/Inkling-2-Mini revision ed40e7da625f594fc9c4990f5f66be24873c22d7 (Apache-2.0); drafter incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea66c21f2b99ed657d1941c306b03e84d2 (Apache-2.0); overlay Enntity/Inkling-2-Mini-Spark-NVFP4 @ e9df93dceea2fbf0927caf178104e868452a6292 (Apache-2.0)."
+    "source": "SparkInkling 0.5.6: Enntity/sparkinkling 68b95ec4ee70191e0a9d698447fafdc9dda85add (main, tag v0.5.6, released 2026-12-01; install tree 7912e49a6796c69db6f69e5f1d628ad0c273be61), engine Enntity/atlas inkling2/rc-0.5.6-20261201 @ 393c70853863e2d3c96aa96d78edb1d87c6ec3bf (AGPL-3.0-only, recorded in the image's /opt/atlas/source-manifest.json). Image ghcr.io/enntity/atlas-sparkinkling:7912e49a6796 (also :0.5.6), addressed by its GHCR manifest digest. Profiles default.json (0.80 GPU memory utilization, 8 sequences, 1048576 tokens), saver.json (0.60, 8, 1048576), max.json (0.90, 32, 1048576), swarm.json (0.90, 48, 262144, 96 pinned window snapshots) and swarm128.json (0.90, 128, 131072, 64 pinned window snapshots), all with BF16 KV (window-bounded), 8192-token prefill chunks and prefix caching. Model thinkingmachines/Inkling-2-Mini revision ed40e7da625f594fc9c4990f5f66be24873c22d7 (Apache-2.0); drafter incoai/Inkling-2-Mini-DFlash2 @ 4f9088ea66c21f2b99ed657d1941c306b03e84d2 (Apache-2.0); overlay Enntity/Inkling-2-Mini-Spark-NVFP4 @ e9df93dceea2fbf0927caf178104e868452a6292 (Apache-2.0)."
   },
   "links": [
     {
       "rel": "upstream",
-      "href": "https://github.com/Enntity/sparkinkling/tree/v0.5.1"
+      "href": "https://github.com/Enntity/sparkinkling/tree/v0.5.6"
     },
     {
       "rel": "engine",
-      "href": "https://github.com/Enntity/atlas/tree/a4dbba37810ff4e54ece0a072aae77af69bb836d"
+      "href": "https://github.com/Enntity/atlas/tree/393c70853863e2d3c96aa96d78edb1d87c6ec3bf"
     },
     {
       "rel": "engine-upstream",
@@ -78,6 +78,7 @@
     "atlas",
     "sparkinkling",
     "dflash2",
+    "swarm",
     "standalone"
   ],
   "capabilities": [
@@ -98,11 +99,11 @@
     "family": "NVIDIA DGX Spark / GB10",
     "testedMachine": "One DGX Spark with 128 GB unified memory",
     "notes": [
-      "This version pins SparkInkling 0.5.1 (engine a4dbba378): the same model, drafter and overlay as 0.5.0 on a faster engine. Prefill attention's relative bias runs on the tensor cores with per-head flash prefill, the prefill norms, conv residuals and loop-message gates are fused, the experts' SwiGLU and its quantization run in the gate_up GEMM's epilogue, and the large projections use CUTLASS BF16 tiles; a prompt that arrives while others decode runs one prefill chunk a tick, and the profiles use 8,192-token chunks (was 4,096). Spark decode's projections run on row-invariant tensor-core kernels, and both weights now draft three each for two live requests. --weights spark is the default; the engine carries an opt-in LoopCD (SPARKINKLING_LOOPCD) that this recipe leaves off. Versions 4 (0.5.0 republished), 3 (0.5.0, first image), 2 (0.4.2) and 1 (0.4.1) stay installable by number.",
-      "SparkInkling 0.5.1 on one GB10, 2026-11-27, SparkModelBench 293a44f (RigMark protocol 1.3.0 and RigMark Quality v0.0.2, low reasoning effort, temperature 0), default profile and DFlash2 drafter, nothing else serving; medians. Spark: code 88.2, prose 57.0, structured 129.9 tok/s; cold prefill 5,174 / 5,024 / 4,540 / 3,781 / 2,824 tok/s at 8K / 32K / 64K / 128K / 256K; code aggregate at 1 / 2 / 4 / 8 requests 63.2 / 81.9 / 104.7 / 144.1. Strict: code 68.7, prose 40.2, structured 102.3; cold prefill 5,137 / 4,918 / 4,481 / 3,779 / 2,827; 48.1 / 65.6 / 85.6 / 126.4. Decode gates 15/15 and RigMark Quality 3/4 (go-transfer-ledger misses its acceptance check) in both modes. Cold 32K prefill is 1.53x 0.5.0's (Spark) and 1.50x (Strict); decode workloads differ from 0.5.0's RigMark 1.1.0 run, so decode is not compared. SparkModelBench's staggered four-request lane does not apply: it asks for thinking off, which Inkling 2 Mini does not have. vLLM was not measured with SparkModelBench; 0.5.0's comparison on RigMark 1.1.0 is in version 4's notes. Receipts: Enntity/sparkinkling results/2026-11-27-rc-0.5.1.",
-      "The 0.5.1 image build ran the engine's CPU workspace suite (8,861 tests passed) and Clippy. On the image, in both modes: a task probe (30 arithmetic word problems, 10 single-tool calls) passed 30/30 and 10/10; tool calls came back as calls blocking and streamed, with thinking on and off and with a forced tool choice; a call to a blocked address finished content_filter, streamed when asked and with no arguments sent when not; an invoice image was transcribed exactly and a 3x3 labelled colour grid read 9/9; greedy text with the drafter on at one, two and four requests matched text with it off, 8/8. Smoke-level checks, not a qualification.",
-      "Profiles: default 8 requests of up to 1,048,576 tokens at 0.80 GPU memory utilization (KV pool 1,909,536 tokens Strict, 1,790,944 Spark); saver 8 x 786,432 at 0.50 (882,992 / 741,520); max 32 x 1,048,576 at 0.85 (1,872,512 / 1,718,048). The 8,192-token prefill buffer costs 2-9% of the pool against 0.5.0. Two full-length requests are not resident together; requests the pool cannot hold yet wait rather than fail. On 0.5.0, whose KV layout this is, a code hidden a third of the way into a 1,032,929-token prompt was recalled in Spark mode (1,253 s for the request).",
-      "Peak host memory was not measured per mode. LLooM reserves an estimate: saver 66 GB, default 104 GB, max 110 GB. The container is capped at 114 GiB because a GB10 that runs out of shared memory hangs instead of killing a process. In the default and max modes little else should use this Spark's GPU memory.",
+      "This version pins SparkInkling 0.5.6 (engine 393c70853): the same model, drafter and overlay as 0.5.1 on a faster engine, with two new modes for agent swarms. Since 0.5.1 the engine prefills several prompts in one pass, drafts with DFlash2 for every live request up to 128 (batched propose and verify), runs Blackwell NVFP4 prefill tiles, and sets the number of pinned sliding-window prefix-cache snapshots apart from the number of live decode slots (ATLAS_KV_WINDOW_PINS), so a swarm profile can keep more paused conversations warm than it decodes at once. --weights spark is the default; the engine carries an opt-in LoopCD (SPARKINKLING_LOOPCD) that this recipe leaves off. Versions 5 (0.5.1), 4 (0.5.0 republished), 3 (0.5.0, first image), 2 (0.4.2) and 1 (0.4.1) stay installable by number.",
+      "SparkInkling 0.5.6 on one GB10, 2026-12-01, SparkModelBench 2b9ce8c (RigMark protocol 1.3.0 and RigMark Quality v0.0.2, low reasoning effort, temperature 0), default profile and DFlash2 drafter, nothing else serving; medians. Spark: code 90.4, prose 60.1, structured 133.5 tok/s; cold prefill 7,684 / 6,772 / 5,859 / 4,612 / 3,249 tok/s at 8K / 32K / 64K / 128K / 256K; code aggregate at 1 / 2 / 4 / 8 requests 65.9 / 95.1 / 116.7 / 189.7. Strict: code 67.0, prose 41.3, structured 103.1; cold prefill 6,599 / 5,938 / 5,224 / 4,210 / 3,033; 46.8 / 67.3 / 89.2 / 154.5. Decode gates 15/15 and RigMark Quality 3/4 in both modes. Swarm mode, Spark weights, the product's own coding-burst harness (an 8K shared repository prompt, 512 output tokens an agent): 48 agents finish in 43.0 s, 571.7 tok/s wall to wall (704.2 sustained), worst first token 4.5 s; 16 agents of two turns each (404,113 prompt tokens) take 62.3 s with a 1.33 s median second-turn first token. Swarm128 mode: 128 agents finish in 64.3 s, 1,018.8 tok/s wall to wall (1,186.0 sustained), worst first token 5.6 s. SparkModelBench's staggered four-request lane does not apply: it asks for thinking off, which Inkling 2 Mini does not have. Receipts: Enntity/sparkinkling results/2026-12-01-release-0.5.6.",
+      "The 0.5.6 image build ran the engine's CPU workspace suite (8,880 tests passed) and Clippy. The release run's decode gates (15/15) and task probe (30 arithmetic word problems, 10 single-tool calls: 40/40) passed in both modes. Smoke-level checks, not a qualification.",
+      "Profiles, with the KV pool the 0.5.6 server logged at startup (Spark / Strict tokens): saver 8 requests of up to 1,048,576 tokens at 0.60 GPU memory utilization (1,092,464 / 1,222,192); default 8 x 1,048,576 at 0.80 (1,780,704 / 1,917,952); max 32 x 1,048,576 at 0.90 (1,883,216 / 2,003,296); swarm 48 x 262,144 at 0.90 with 96 pinned window snapshots (1,594,000 / 1,746,016); swarm128 128 x 131,072 at 0.90 with 64 pinned window snapshots (1,021,808 / 1,184,960). Two full-length requests are not resident together; requests the pool cannot hold yet wait rather than fail. On 0.5.0, whose KV layout this is, a code hidden a third of the way into a 1,032,929-token prompt was recalled in Spark mode (1,253 s for the request).",
+      "LLooM reserves an estimate per mode, set from the host memory the release run saw free while serving (121.7 GB host): saver 80 GB (44.7 GiB free), default 104 GB (about 24 GiB free), max, swarm and swarm128 114 GB (9.5, 5.7 and 6.6 GiB free). The container is capped at 114 GiB because a GB10 that runs out of shared memory hangs instead of killing a process. The max, swarm and swarm128 modes are for a Spark that runs nothing else; in the default mode little else should use this Spark's GPU memory. In the swarm modes LLooM admits as many requests as the engine has live slots (48 or 128) and queues as many again.",
       "The engine serves 127.0.0.1:8895 (fixed by the image) with host networking. Text and image input (OpenAI image_url parts with base64 data URIs; one image token per 40x40 pixel tile, no resize); no video.",
       "Licenses: the Atlas engine and SparkInkling's install tools run from the image and are AGPL-3.0-only (not included in LLooM). thinkingmachines/Inkling-2-Mini, incoai/Inkling-2-Mini-DFlash2 and Enntity/Inkling-2-Mini-Spark-NVFP4 are Apache-2.0; the drafter's and overlay's READMEs are kept beside their weights for attribution."
     ]
@@ -149,7 +150,7 @@
         "command": "node",
         "args": [
           "${repoRoot}/backends/atlas-sparkinkling/verify-pins.mjs",
-          "${repoRoot}/backends/atlas-sparkinkling/pins-0.5.1.json"
+          "${repoRoot}/backends/atlas-sparkinkling/pins-0.5.6.json"
         ]
       },
       {
@@ -231,7 +232,7 @@
         "args": [
           "${repoRoot}/backends/atlas-sparkinkling/install.sh",
           "--manifest",
-          "${repoRoot}/backends/atlas-sparkinkling/pins-0.5.1.json"
+          "${repoRoot}/backends/atlas-sparkinkling/pins-0.5.6.json"
         ]
       },
       {
@@ -243,7 +244,7 @@
         "args": [
           "${repoRoot}/backends/atlas-sparkinkling/prepare.sh",
           "--manifest",
-          "${repoRoot}/backends/atlas-sparkinkling/pins-0.5.1.json",
+          "${repoRoot}/backends/atlas-sparkinkling/pins-0.5.6.json",
           "--model-root",
           "${modelRoot}",
           "--weights",
@@ -266,13 +267,13 @@
   "modes": [
     {
       "id": "saver",
-      "summary": "Profile saver: 8 requests of up to 786432 tokens, 0.50 GPU memory utilization, 66 GB reserved; leaves room for sidecars.",
+      "summary": "Profile saver: 8 requests of up to 1048576 tokens, 0.60 GPU memory utilization, 80 GB reserved; leaves room for sidecars.",
       "settings": {
         "sparkinklingProfile": "saver",
-        "memoryGb": 66,
+        "memoryGb": 80,
         "maxActiveRequests": 8,
         "maxQueuedRequests": 8,
-        "contextWindow": 786432
+        "contextWindow": 1048576
       }
     },
     {
@@ -289,13 +290,35 @@
     },
     {
       "id": "max",
-      "summary": "Profile max: 32 requests of up to 1048576 tokens, 0.85 GPU memory utilization, 110 GB reserved.",
+      "summary": "Profile max: 32 requests of up to 1048576 tokens, 0.90 GPU memory utilization, 114 GB reserved; for a Spark that runs nothing else.",
       "settings": {
         "sparkinklingProfile": "max",
-        "memoryGb": 110,
+        "memoryGb": 114,
         "maxActiveRequests": 32,
         "maxQueuedRequests": 32,
         "contextWindow": 1048576
+      }
+    },
+    {
+      "id": "swarm",
+      "summary": "Profile swarm, for multi-turn agent swarms: 48 live requests of up to 262144 tokens with 96 paused conversations kept prefix-cache-warm, 0.90 GPU memory utilization, 114 GB reserved; for a Spark that runs nothing else.",
+      "settings": {
+        "sparkinklingProfile": "swarm",
+        "memoryGb": 114,
+        "maxActiveRequests": 48,
+        "maxQueuedRequests": 48,
+        "contextWindow": 262144
+      }
+    },
+    {
+      "id": "swarm128",
+      "summary": "Profile swarm128, for the widest fan-out: 128 live requests of up to 131072 tokens with 64 paused conversations kept prefix-cache-warm, 0.90 GPU memory utilization, 114 GB reserved; for a Spark that runs nothing else.",
+      "settings": {
+        "sparkinklingProfile": "swarm128",
+        "memoryGb": 114,
+        "maxActiveRequests": 128,
+        "maxQueuedRequests": 128,
+        "contextWindow": 131072
       }
     }
   ],
@@ -399,7 +422,7 @@
           },
           "bootstrap": {
             "adapter": "docker",
-            "image": "ghcr.io/enntity/atlas-sparkinkling@sha256:8f57001956cbb135dd9f5972f16938482400cfa56eb6d32f16225084c63697e2",
+            "image": "ghcr.io/enntity/atlas-sparkinkling@sha256:b04155731cbbefa89b8aae473b54618038b5fa2173f582e9dc35e61f32011a48",
             "pull": false,
             "pullTimeoutMs": 3600000,
             "createArgs": [
