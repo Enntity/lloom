@@ -1,6 +1,6 @@
 # Atlas SparkLing under LLooM
 
-LLooM-managed SparkLing 0.1.4 lane: inclusionAI's
+LLooM-managed SparkLing 0.1.5 lane: inclusionAI's
 [Ling-3.2-air](https://huggingface.co/inclusionAI/Ling-3.2-air) (124B MoE,
 5.5B active, 262,144-token window) or
 [LingSante-3.1-air-VL](https://huggingface.co/inclusionAI/LingSante-3.1-air-VL)
@@ -9,11 +9,10 @@ Spark, served by the Atlas engine with MTP drafting, prefix caching, reasoning,
 tool calls and text, image and video input. This directory is **MIT
 orchestration only**: no Atlas engine source is committed here. The engine
 image is built from `Enntity/SparkLing` revision
-`7016006cf57283324798c1790c28ec48f8f96804` (tag `v0.1.4`, install tree
-`c523fbc3852c`) by that repository's `install/build.sh` and published as
-`ghcr.io/enntity/atlas-sparkling:c523fbc3852c` (also `:0.1.4`; public).
-`pins-0.1.1.json`, `pins-0.1.2.json` and `pins-0.1.3.json` stay for the
-archived recipe versions.
+`fdbf7642808baaf2e6ddd9e030b62e8002a9efb0` (tag `v0.1.5`, install tree
+`cacf8ea89389`) by that repository's `install/build.sh` and published as
+`ghcr.io/enntity/atlas-sparkling:cacf8ea89389` (also `:0.1.5`; public).
+`pins-0.1.1.json` to `pins-0.1.4.json` stay for the archived recipe versions.
 
 Two recipes share this directory, one per model:
 
@@ -28,9 +27,9 @@ Spark's memory, so LLooM does not start one beside the other.
 
 ## Layout
 
-- `pins-0.1.4.json`: the pin manifest. SparkLing source revision and its
+- `pins-0.1.5.json`: the pin manifest. SparkLing source revision and its
   `install/` git tree, the engine (`Enntity/atlas` `ling/3.2-air` at
-  `469d1649b14b`), the image by GHCR manifest digest with the tag kept as
+  `f9d0ebf95e05`), the image by GHCR manifest digest with the tag kept as
   metadata, the install-tree label, the four checkpoints with the SparkLing pin
   file that checks each (and LingSante Spark's drafter donor), and
   `prepareTool`: the sha256 of the six SparkLing install files `prepare.sh`
@@ -109,28 +108,34 @@ reservations are estimates: peak host memory per mode was not measured.
 
 ## Release measurement
 
-SparkLing 0.1.4 on one GB10, Spark weights, default profile and drafting
-(Enntity/SparkLing `results/2026-11-27-0.1.4/README.md` and
-`results/sparkmodelbench-v0.1.4`); the image build ran 8,830 engine tests with
-0 failures. SparkModelBench (RigMark 1.3.0, thinking on), median tok/s:
+SparkLing 0.1.5 on one GB10, Spark weights, default profile and drafting
+(Enntity/SparkLing `results/2026-11-27-0.1.5/README.md` and
+`results/sparkmodelbench-v0.1.5`; LingSante was measured on the published
+image a day after the tag, so its receipts are on that repository's `main`).
+The image build ran 8,831 engine tests with 0 failures. SparkModelBench
+(RigMark 1.3.0, thinking on), median tok/s:
 
 |                                                | Ling-3.2-air                    | LingSante-3.1-air-VL            |
 | ---------------------------------------------- | ------------------------------- | ------------------------------- |
-| First-request prefill, 8K / 32K / 64K / 128K   | 3,670 / 3,449 / 3,021 / 2,386   | 3,688 / 3,446 / 3,015 / –       |
-| Same on 0.1.3                                  | 3,404 / 2,581 / 1,893 / 1,225   | 3,411 / 2,582 / 1,890 / –       |
-| Code / prose / structured decode               | 49.8 / 49.0 / 54.3              | 45.9 / 44.6 / 53.2              |
-| Short code, 1 / 2 / 4 / 8 requests             | 41.9 / 64.7 / 97.1 / 140.6      | 41.2 / 61.6 / 86.9 / 122.8      |
-| Drafted text equal to plain decode and 0.1.3   | 8 of 8                          | 8 of 8                          |
-| Video clips, invoice and grid                  | all read correctly              | all read correctly              |
+| Code / prose / structured decode               | 66.2 / 57.1 / 67.1              | 60.8 / 56.8 / 60.3              |
+| Same on 0.1.4                                  | 49.8 / 49.0 / 54.3              | 45.9 / 44.6 / 53.2              |
+| Short code, 1 / 2 / 4 / 8 requests             | 56.5 / 84.4 / 125.8 / 141.5     | 53.4 / 79.5 / 104.3 / 129.4     |
+| Same on 0.1.4                                  | 41.9 / 64.7 / 97.1 / 140.6      | 41.2 / 61.6 / 86.9 / 122.8      |
+| First-request prefill, 8K / 32K / 64K / 128K   | 3,730 / 3,476 / 3,042 / 2,408   | 3,712 / 3,468 / 3,042 / –       |
+| Drafts accepted, counting / code               | 100.0% / 95.2%                  | 100.0% / 96.9%                  |
+| Arithmetic word problems / single-tool calls   | 30 of 30 / 10 of 10             | 30 of 30 / 10 of 10             |
 
-0.1.4 prefills Ling's attention with a 128-row kernel and expands the cached
-latent once per 8,192-token chunk; vLLM with MTP x3 on the same Spark measured
-3,082 / 2,768 / 2,391 / 1,842 tok/s. Prompts up to one chunk prefill
-byte-identically to 0.1.3. Up to four active requests draft and are verified
-in one batched forward (`ATLAS_MTP_MAX_SEQS=4`); from five requests decoding is
-plain. On 0.1.1, eight simultaneous 262,132-token Ling prompts each recalled
-their key, and Ling decoded 44.4 / 40.6 / 34.9 / 27.9 tok/s after 2K / 32K /
-128K / 262K-token prompts.
+0.1.5 keeps drafting on inside thinking, which 0.1.4 decoded plainly. For one
+active request Ling chains two drafts per step; for two to eight, each request
+drafts one token and all are verified in one batched forward. LingSante drafts
+one token per step for up to eight requests. The image's launcher sets this
+itself (`--num-drafts`, `ATLAS_MTP_K_LADDER=1:2,4:1,8:1`,
+`ATLAS_MTP_MAX_SEQS=8`); the recipes pass only the drafter's name. vLLM with
+MTP x3 on the same Spark measured 42.5 / 37.7 / 41.9 tok/s decode and 41.5 /
+73.1 / 112.2 / 174.3 on short code, so it is still ahead at eight requests.
+Image and video input were last checked on 0.1.4. On 0.1.1, eight simultaneous
+262,132-token Ling prompts each recalled their key, and Ling decoded 44.4 /
+40.6 / 34.9 / 27.9 tok/s after 2K / 32K / 128K / 262K-token prompts.
 
 ## Installation
 

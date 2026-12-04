@@ -3,8 +3,8 @@
   "schemaVersion": 1,
   "profile": "https://lloom.dev/profiles/interchange/v1",
   "id": "linux-nvidia-dgx-spark-lingsante-air-vl-atlas",
-  "name": "DGX Spark LingSante-3.1-air-VL Atlas (SparkLing 0.1.4)",
-  "version": 5,
+  "name": "DGX Spark LingSante-3.1-air-VL Atlas (SparkLing 0.1.5)",
+  "version": 6,
   "options": {
     "weights": {
       "description": "Which checkpoint the engine serves: spark is Enntity's NVFP4 quantization of the original BF16 with NVFP4 prefill and decode and Ling-3.2-air's MTP predictor borrowed as the drafter; strict is inclusionAI's original BF16 as published, at checkpoint precision without drafting.",
@@ -41,8 +41,8 @@
       }
     }
   },
-  "summary": "inclusionAI's LingSante-3.1-air-VL (the medical vision-language Ling) on one DGX Spark with SparkLing 0.1.4's Atlas build: text, image and video input, tools, reasoning, prefix caching and its native 131,072-token window. --weights spark (default) serves Enntity's NVFP4 quantization with NVFP4 prefill and decode and Ling-3.2-air's borrowed MTP drafter; --weights strict serves the original BF16. Three modes: default (8 requests), saver (1 request) and max (16 requests). Additive only: no default model, no aliases.",
-  "description": "This recipe installs SparkLing 0.1.4 at the immutable product revision recorded in backends/atlas-sparkling/pins-0.1.4.json. The Atlas engine image is built from Enntity/SparkLing by install/build.sh and published to GHCR; LLooM commits no engine source. Setup acquires the selected checkpoint at its pinned revision (Enntity/LingSante-3.1-air-VL-NVFP4 for spark, with four sha256-checked files of primitive-ai/Ling-3.2-air-NVFP4A16 that carry Ling-3.2-air's MTP predictor; inclusionAI/LingSante-3.1-air-VL for strict), pulls the image by its manifest digest and verifies it, then runs SparkLing's own install/check_files.py and, for spark, install/prepare_sante_draft.py, fetched at the pinned revision, digest-checked and run inside the image with no network. They check every inference file against its pinned size and hash and, for spark, build the view directory the engine serves: the checkpoint's files hard-linked, the predictor added, and the result checked against install/checkpoint-sante-draft.json. Setup remembers the weights it installed with.",
+  "summary": "inclusionAI's LingSante-3.1-air-VL (the medical vision-language Ling) on one DGX Spark with SparkLing 0.1.5's Atlas build: text, image and video input, tools, reasoning, prefix caching and its native 131,072-token window. --weights spark (default) serves Enntity's NVFP4 quantization with NVFP4 prefill and decode and Ling-3.2-air's borrowed MTP drafter; --weights strict serves the original BF16. Three modes: default (8 requests), saver (1 request) and max (16 requests). Additive only: no default model, no aliases.",
+  "description": "This recipe installs SparkLing 0.1.5 at the immutable product revision recorded in backends/atlas-sparkling/pins-0.1.5.json. The Atlas engine image is built from Enntity/SparkLing by install/build.sh and published to GHCR; LLooM commits no engine source. Setup acquires the selected checkpoint at its pinned revision (Enntity/LingSante-3.1-air-VL-NVFP4 for spark, with four sha256-checked files of primitive-ai/Ling-3.2-air-NVFP4A16 that carry Ling-3.2-air's MTP predictor; inclusionAI/LingSante-3.1-air-VL for strict), pulls the image by its manifest digest and verifies it, then runs SparkLing's own install/check_files.py and, for spark, install/prepare_sante_draft.py, fetched at the pinned revision, digest-checked and run inside the image with no network. They check every inference file against its pinned size and hash and, for spark, build the view directory the engine serves: the checkpoint's files hard-linked, the predictor added, and the result checked against install/checkpoint-sante-draft.json. Setup remembers the weights it installed with.",
   "license": {
     "id": "MIT",
     "name": "Recipe metadata, launcher and orchestration"
@@ -50,16 +50,16 @@
   "provenance": {
     "createdBy": "lloom",
     "generatedBy": "manual-curated",
-    "source": "SparkLing 0.1.4: Enntity/SparkLing 7016006cf57283324798c1790c28ec48f8f96804 (tag v0.1.4, install tree c523fbc3852c8a7483a3902a6f9932aa5f863aec), engine Enntity/atlas ling/3.2-air @ 469d1649b14bf04fcc963f3b2763a164587fed2a (AGPL-3.0-only, recorded in the image's /opt/atlas/source-manifest.json). Image ghcr.io/enntity/atlas-sparkling:c523fbc3852c (also :0.1.4), addressed by its GHCR manifest digest. Profiles default.json (0.89 GPU memory utilization, 8 sequences), saver.json (0.70, 1) and max.json (0.95, 16), all with a shared BF16 latent KV pool, prefix caching and ffmpeg video decoding; the engine caps LingSante at its native 131072 tokens. Checkpoints Enntity/LingSante-3.1-air-VL-NVFP4 revision 2702935791ac4f04b2b103c748a19de89f6df940 (MIT; quantized from source revision 1f398c937d6069994a156689636832c47d8c09be) and inclusionAI/LingSante-3.1-air-VL revision 1f398c937d6069994a156689636832c47d8c09be (MIT), checked against SparkLing's install/checkpoint-sante-nvfp4.json and install/checkpoint-sante-air-vl.json; borrowed drafter from primitive-ai/Ling-3.2-air-NVFP4A16 revision 3a78e58506316b5b9b7d06037910c3f4abdd291f (MIT; config.json, model.safetensors.index.json, experts-layer42.safetensors, rest-001.safetensors)."
+    "source": "SparkLing 0.1.5: Enntity/SparkLing fdbf7642808baaf2e6ddd9e030b62e8002a9efb0 (tag v0.1.5, install tree cacf8ea89389822e74b8a11cdd91c47a58f424ab), engine Enntity/atlas ling/3.2-air @ f9d0ebf95e05d4d99e1f67749ea9c2475ca52e06 (AGPL-3.0-only, recorded in the image's /opt/atlas/source-manifest.json). Image ghcr.io/enntity/atlas-sparkling:cacf8ea89389 (also :0.1.5), addressed by its GHCR manifest digest. Profiles default.json (0.89 GPU memory utilization, 8 sequences), saver.json (0.70, 1) and max.json (0.95, 16), all with a shared BF16 latent KV pool, prefix caching and ffmpeg video decoding; the engine caps LingSante at its native 131072 tokens. Checkpoints Enntity/LingSante-3.1-air-VL-NVFP4 revision 2702935791ac4f04b2b103c748a19de89f6df940 (MIT; quantized from source revision 1f398c937d6069994a156689636832c47d8c09be) and inclusionAI/LingSante-3.1-air-VL revision 1f398c937d6069994a156689636832c47d8c09be (MIT), checked against SparkLing's install/checkpoint-sante-nvfp4.json and install/checkpoint-sante-air-vl.json; borrowed drafter from primitive-ai/Ling-3.2-air-NVFP4A16 revision 3a78e58506316b5b9b7d06037910c3f4abdd291f (MIT; config.json, model.safetensors.index.json, experts-layer42.safetensors, rest-001.safetensors)."
   },
   "links": [
     {
       "rel": "upstream",
-      "href": "https://github.com/Enntity/SparkLing/tree/v0.1.4"
+      "href": "https://github.com/Enntity/SparkLing/tree/v0.1.5"
     },
     {
       "rel": "engine",
-      "href": "https://github.com/Enntity/atlas/tree/469d1649b14bf04fcc963f3b2763a164587fed2a"
+      "href": "https://github.com/Enntity/atlas/tree/f9d0ebf95e05d4d99e1f67749ea9c2475ca52e06"
     },
     {
       "rel": "engine-upstream",
@@ -117,10 +117,10 @@
     "family": "NVIDIA DGX Spark / GB10",
     "testedMachine": "One DGX Spark with 128 GB unified memory",
     "notes": [
-      "This version pins the SparkLing 0.1.4 image ghcr.io/enntity/atlas-sparkling:c523fbc3852c (also :0.1.4; install tree c523fbc3852c, Atlas 469d1649b), addressed by its digest. Its build ran 8,830 engine tests with 0 failures.",
-      "SparkLing 0.1.4 on one GB10, 2026-11-27, Spark weights, default profile (131,072 tokens, eight requests) and default drafting, nothing else on the GPU (Enntity/SparkLing results/2026-11-27-0.1.4/README.md and results/sparkmodelbench-v0.1.4). SparkModelBench (RigMark 1.3.0, thinking on): first-request prefill 3,688 / 3,446 / 3,015 tok/s at 8K / 32K / 64K (0.1.3: 3,411 / 2,582 / 1,890); code / prose / structured decode 45.9 / 44.6 / 53.2 tok/s (longer outputs than 0.1.3's run); short code 41.2 / 61.6 / 86.9 / 122.8 tok/s at 1 / 2 / 4 / 8 requests. Single stream 56.9 tok/s on eight greedy prompts with thinking off (43.8 plain), text equal to plain decode and to 0.1.3 on 8 of 8; 30 of 30 arithmetic word problems with thinking on; 10 of 10 single-tool calls; a red-to-blue clip, a counting clip as GIF and MP4, a 90 s 720p clip, an invoice and a grid all read correctly.",
-      "Spark drafts with Ling-3.2-air's MTP predictor, borrowed at setup (SPARKLING_DRAFTER=ling-mtp), one token per step for up to four active requests, verified in one batched forward, plainly from five; LingSante verifies each proposal with its own weights.",
-      "LingSante declares 131,072 tokens natively; the engine caps every profile there (its publisher's 256K configuration uses YaRN and is not served). The latent KV pool is shared across requests: 2,330,720 tokens in the default profile, 17 full windows.",
+      "This version pins the SparkLing 0.1.5 image ghcr.io/enntity/atlas-sparkling:cacf8ea89389 (also :0.1.5; install tree cacf8ea89389, Atlas f9d0ebf95), addressed by its digest. Its build ran 8,831 engine tests with 0 failures.",
+      "SparkLing 0.1.5 on one GB10, 2026-11-28, Spark weights, default profile (131,072 tokens, eight requests) and default drafting, nothing else on the GPU; measured on the published 0.1.5 image after the tag, so the receipts are on Enntity/SparkLing main (results/2026-11-27-0.1.5/README.md and results/sparkmodelbench-v0.1.5). SparkModelBench (RigMark 1.3.0, thinking on): code / prose / structured decode 60.8 / 56.8 / 60.3 tok/s (0.1.4: 45.9 / 44.6 / 53.2); short code 53.4 / 79.5 / 104.3 / 129.4 tok/s at 1 / 2 / 4 / 8 requests (0.1.4: 41.2 / 61.6 / 86.9 / 122.8); first-request prefill 3,712 / 3,468 / 3,042 tok/s at 8K / 32K / 64K. The borrowed drafter's proposals were accepted on 100.0% of counting and 96.9% of code; 30 of 30 arithmetic word problems with thinking on; 10 of 10 single-tool calls. Image and video input were last checked on 0.1.4 (a red-to-blue clip, a counting clip as GIF and MP4, a 90 s 720p clip, an invoice and a grid, all read correctly) and not again for 0.1.5.",
+      "Spark drafts with Ling-3.2-air's MTP predictor, borrowed at setup (SPARKLING_DRAFTER=ling-mtp), inside thinking as well as in the answer: one draft per step for up to eight active requests, verified in one batched forward. The image's launcher sets that itself (--num-drafts=1, ATLAS_MTP_MAX_SEQS=8); this recipe passes only the drafter's name. LingSante verifies each proposal with its own weights.",
+      "LingSante declares 131,072 tokens natively; the engine caps every profile there (its publisher's 256K configuration uses YaRN and is not served). The latent KV pool is shared across requests: 2,330,720 tokens in the default profile on 0.1.4, 17 full windows (not read again on 0.1.5).",
       "A medical model: its answers are not medical advice and it is not a medical device.",
       "Profiles (SparkLing install/profiles, all BF16 KV in a shared latent pool, prefix caching, 2,048-token prefill chunks or 8,192 with NVFP4 prefill, ffmpeg video decoding on): default 8 requests at 0.89 GPU memory utilization, saver 1 request at 0.70, max 16 requests at 0.95, each at the model's full window. Requests the KV pool cannot hold yet wait rather than fail. The engine borrows the GB10 display carveout for the KV cache when no other Spark* server holds the shared lock /run/lock/sparkglm (mounted here); the default pool's per-layer buffers are too large for it, smaller pools use it. SparkLing's disk prefix cache stays off here (LLooM sets no SPARKLING_PREFIX_CACHE_GB).",
       "Strict serves the original checkpoint for reference. It does not fit in memory, so Atlas pages experts from the checkpoint on disk and decodes at about 2 tok/s; its KV pool stops at eight full windows so the rest of memory can cache those experts.",
@@ -175,7 +175,7 @@
         "command": "node",
         "args": [
           "${repoRoot}/backends/atlas-sparkling/verify-pins.mjs",
-          "${repoRoot}/backends/atlas-sparkling/pins-0.1.4.json"
+          "${repoRoot}/backends/atlas-sparkling/pins-0.1.5.json"
         ]
       },
       {
@@ -237,7 +237,7 @@
         "args": [
           "${repoRoot}/backends/atlas-sparkling/install.sh",
           "--manifest",
-          "${repoRoot}/backends/atlas-sparkling/pins-0.1.4.json"
+          "${repoRoot}/backends/atlas-sparkling/pins-0.1.5.json"
         ]
       },
       {
@@ -249,7 +249,7 @@
         "args": [
           "${repoRoot}/backends/atlas-sparkling/prepare.sh",
           "--manifest",
-          "${repoRoot}/backends/atlas-sparkling/pins-0.1.4.json",
+          "${repoRoot}/backends/atlas-sparkling/pins-0.1.5.json",
           "--model-root",
           "${modelRoot}",
           "--model",
@@ -420,7 +420,7 @@
           },
           "bootstrap": {
             "adapter": "docker",
-            "image": "ghcr.io/enntity/atlas-sparkling@sha256:fc21108ebfabc34298f4e2f27ba0a58cf2ec9585b149ea7ddd57ac28d979c35b",
+            "image": "ghcr.io/enntity/atlas-sparkling@sha256:c4e1084120c7489f9f4fbb8c74fac312cf6181dc0a2b68663fd015bb027e9712",
             "pull": false,
             "pullTimeoutMs": 3600000,
             "createArgs": [

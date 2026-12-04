@@ -41,23 +41,23 @@ const writeJson = (name, value) => {
 const verifyCli = (manifest) =>
   spawnSync(process.execPath, [path.join(backendDir, 'verify-pins.mjs'), manifest], { encoding: 'utf8' });
 
-// ---- pins: the 0.1.4 release manifest is final ---------------------------------
-const pinsPath = path.join(backendDir, 'pins-0.1.4.json');
+// ---- pins: the 0.1.5 release manifest is final ---------------------------------
+const pinsPath = path.join(backendDir, 'pins-0.1.5.json');
 const pins = loadPins(pinsPath);
 assert.deepEqual(verifyPins(pins), []);
 assert.equal(pins.status, 'final');
-assert.equal(pins.source.revision, '7016006cf57283324798c1790c28ec48f8f96804', 'tag v0.1.4');
-assert.equal(pins.source.installTree, 'c523fbc3852c8a7483a3902a6f9932aa5f863aec');
+assert.equal(pins.source.revision, 'fdbf7642808baaf2e6ddd9e030b62e8002a9efb0', 'tag v0.1.5');
+assert.equal(pins.source.installTree, 'cacf8ea89389822e74b8a11cdd91c47a58f424ab');
 assert.deepEqual(pins.engine, {
   repo: 'Enntity/atlas',
   branch: 'ling/3.2-air',
-  commit: '469d1649b14bf04fcc963f3b2763a164587fed2a'
+  commit: 'f9d0ebf95e05d4d99e1f67749ea9c2475ca52e06'
 });
 assert.equal(
   pins.image.reference,
-  'ghcr.io/enntity/atlas-sparkling@sha256:fc21108ebfabc34298f4e2f27ba0a58cf2ec9585b149ea7ddd57ac28d979c35b'
+  'ghcr.io/enntity/atlas-sparkling@sha256:c4e1084120c7489f9f4fbb8c74fac312cf6181dc0a2b68663fd015bb027e9712'
 );
-assert.equal(pins.image.tag, 'ghcr.io/enntity/atlas-sparkling:c523fbc3852c');
+assert.equal(pins.image.tag, 'ghcr.io/enntity/atlas-sparkling:cacf8ea89389');
 assert.equal(imageTagFor(pins), pins.image.tag);
 assert.deepEqual(pins.checkpoints, CHECKPOINTS);
 assert.deepEqual(Object.keys(pins.prepareTool).sort(), [...PREPARE_TOOL_FILES].sort());
@@ -136,7 +136,7 @@ const LANES = [
     id: 'linux-nvidia-dgx-spark-ling32-air-atlas',
     model: 'ling-3.2-air',
     served: 'ling-3.2-air-atlas',
-    version: 4,
+    version: 5,
     runtime: 'ling32-air-atlas',
     container: 'lloom-atlas-sparkling-ling32-air',
     windows: { saver: 262144, default: 262144, max: 262144 },
@@ -160,7 +160,7 @@ const LANES = [
     id: 'linux-nvidia-dgx-spark-lingsante-air-vl-atlas',
     model: 'sante-air-vl',
     served: 'lingsante-3.1-air-vl-atlas',
-    version: 5,
+    version: 6,
     runtime: 'lingsante-air-vl-atlas',
     container: 'lloom-atlas-sparkling-lingsante-air-vl',
     windows: { saver: 131072, default: 131072, max: 131072 },
@@ -199,7 +199,7 @@ for (const lane of LANES) {
   const recipe = await loadRecipeById(lane.id);
   const manifestArg = recipe.setup.steps.find((step) => step.id === 'verify-atlas-pins').args[1];
   const manifestPath = manifestArg.replace('${repoRoot}', root);
-  assert.equal(manifestPath, pinsPath, `${lane.id} checks the 0.1.4 pins`);
+  assert.equal(manifestPath, pinsPath, `${lane.id} checks the 0.1.5 pins`);
   assert.equal(recipe.version, lane.version);
   assert.match(recipe.models[0].gatewayModel, /-atlas$/, 'Atlas recipes serve <model>-atlas ids');
   const indexEntry = recipeIndex.recipes.find((entry) => entry.id === lane.id);
