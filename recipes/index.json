@@ -1492,7 +1492,7 @@
     {
       "id": "linux-nvidia-dgx-spark-ling32-air-atlas",
       "path": "linux-nvidia-dgx-spark-ling32-air-atlas.json",
-      "currentVersion": 4,
+      "currentVersion": 5,
       "versions": [
         {
           "version": 1,
@@ -1514,11 +1514,17 @@
         },
         {
           "version": 4,
+          "path": "archive/linux-nvidia-dgx-spark-ling32-air-atlas/v4.json",
+          "status": "archived",
+          "notes": "SparkLing 0.1.4 (Atlas 469d1649b): no drafting inside thinking, one draft per step for up to four requests; SparkModelBench code / prose / structured decode 49.8 / 49.0 / 54.3 tok/s with thinking on."
+        },
+        {
+          "version": 5,
           "path": "linux-nvidia-dgx-spark-ling32-air-atlas.json",
           "status": "current"
         }
       ],
-      "name": "DGX Spark Ling-3.2-air Atlas (SparkLing 0.1.4)",
+      "name": "DGX Spark Ling-3.2-air Atlas (SparkLing 0.1.5)",
       "summary": "inclusionAI's Ling-3.2-air on one DGX Spark with SparkLing's Atlas build and the checkpoint's MTP drafter: spark (NVFP4A16) or strict (FP8) weights; default, saver and max modes.",
       "tags": [
         "linux",
@@ -1559,7 +1565,7 @@
     {
       "id": "linux-nvidia-dgx-spark-lingsante-air-vl-atlas",
       "path": "linux-nvidia-dgx-spark-lingsante-air-vl-atlas.json",
-      "currentVersion": 5,
+      "currentVersion": 6,
       "versions": [
         {
           "version": 1,
@@ -1587,11 +1593,17 @@
         },
         {
           "version": 5,
+          "path": "archive/linux-nvidia-dgx-spark-lingsante-air-vl-atlas/v5.json",
+          "status": "archived",
+          "notes": "SparkLing 0.1.4 (Atlas 469d1649b): no drafting inside thinking, one draft per step for up to four requests; SparkModelBench code / prose / structured decode 45.9 / 44.6 / 53.2 tok/s with thinking on."
+        },
+        {
+          "version": 6,
           "path": "linux-nvidia-dgx-spark-lingsante-air-vl-atlas.json",
           "status": "current"
         }
       ],
-      "name": "DGX Spark LingSante-3.1-air-VL Atlas (SparkLing 0.1.4)",
+      "name": "DGX Spark LingSante-3.1-air-VL Atlas (SparkLing 0.1.5)",
       "summary": "inclusionAI's medical LingSante-3.1-air-VL on one DGX Spark with SparkLing's Atlas build and Ling-3.2-air's borrowed MTP drafter: spark (Enntity NVFP4) or strict (BF16) weights; default, saver and max modes.",
       "tags": [
         "linux",
