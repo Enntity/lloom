@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { generateProviderAudio } from '../src/audio-providers.mjs';
+import {
+  buildPcm16Wav,
+  generateProviderAudio,
+  generateProviderSpeech,
+  resolveOpenRouterVoice,
+  transcribeProviderAudio
+} from '../src/audio-providers.mjs';
 
 const WAV = Buffer.alloc(46);
 WAV.write('RIFF');
@@ -580,5 +586,216 @@ test('gateway resolves the music alias and default through the adapter', async (
     body: JSON.stringify({ prompt: 'p', seed: 1 })
   });
   assert.equal(bad.status, 400);
+  mock.assertNoPendingInterceptors();
+});
+
+test('generateProviderSpeech produces valid 24kHz WAV and maps named voices cleanly', async () => {
+  const pcm = Buffer.alloc(960, 0x11);
+  const { calls, fetchFn } = collectFetch([
+    sse(audioEvent(pcm.subarray(0, 480).toString('base64'))),
+    sse(audioEvent(pcm.subarray(480).toString('base64'), 'stop')),
+    'data: [DONE]\n\n'
+  ]);
+  assert.equal(resolveOpenRouterVoice('alloy'), 'alloy');
+  assert.equal(resolveOpenRouterVoice('coral'), 'coral');
+  const mappedVoice = resolveOpenRouterVoice('custom-voice');
+  assert.equal(mappedVoice, resolveOpenRouterVoice('CUSTOM-VOICE'));
+  assert.ok(['coral', 'sage', 'shimmer', 'nova', 'alloy', 'verse'].includes(mappedVoice));
+
+  const response = await generateProviderSpeech({
+    backend: { audioProvider: 'openrouter', apiKey: 'test-only' },
+    body: {
+      model: 'openai/gpt-audio-mini',
+      voice: 'custom-voice',
+      input: 'Hello from cloud fallback.',
+      instructions: 'warm, conversational',
+      response_format: 'wav'
+    },
+    fetchFn
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'audio/wav');
+  assert.equal(response.headers.get('x-lloom-speech-voice'), mappedVoice);
+  const wav = Buffer.from(await response.arrayBuffer());
+  assert.deepEqual(wav, buildPcm16Wav(pcm, 24000, 1));
+  const sent = JSON.parse(calls[0].options.body);
+  assert.equal(sent.model, 'openai/gpt-audio-mini');
+  assert.deepEqual(sent.audio, { voice: mappedVoice, format: 'pcm16' });
+  assert.match(sent.messages[0].content, /warm, conversational/);
+  assert.equal(sent.messages[1].content, 'Hello from cloud fallback.');
+});
+
+test('generateProviderSpeech streams raw PCM when stream=true and response_format=pcm', async () => {
+  const pcm = Buffer.from([1, 2, 3, 4, 5, 6, 7, 8]);
+  const { fetchFn } = collectFetch([
+    sse(audioEvent(pcm.subarray(0, 4).toString('base64'))),
+    sse(audioEvent(pcm.subarray(4).toString('base64'), 'stop')),
+    'data: [DONE]\n\n'
+  ]);
+  const response = await generateProviderSpeech({
+    backend: { audioProvider: 'openrouter', apiKey: 'test-only' },
+    body: {
+      model: 'openai/gpt-audio-mini',
+      voice: 'speaker-b',
+      input: 'Streaming test.',
+      response_format: 'pcm',
+      stream: true
+    },
+    fetchFn
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'audio/pcm');
+  assert.equal(response.headers.get('x-lloom-sample-rate'), '24000');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), pcm);
+});
+
+test('transcribeProviderAudio sends input_audio to OpenRouter and returns json/text/verbose_json', async () => {
+  const calls = [];
+  const fetchFn = async (url, options) => {
+    calls.push({ url, options });
+    return Response.json({
+      choices: [{ message: { content: 'Testing one two three.' } }]
+    });
+  };
+  const res = await transcribeProviderAudio({
+    backend: { audioProvider: 'openrouter', apiKey: 'test-only' },
+    audio: WAV,
+    mimeType: 'audio/wav',
+    filename: 'clip.wav',
+    model: 'google/gemini-3.5-flash-lite',
+    language: 'en',
+    responseFormat: 'json',
+    fetchFn
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { text: 'Testing one two three.', model: 'google/gemini-3.5-flash-lite' });
+  const sent = JSON.parse(calls[0].options.body);
+  assert.equal(calls[0].url, 'https://openrouter.ai/api/v1/chat/completions');
+  assert.equal(sent.messages[1].content[1].type, 'input_audio');
+  assert.equal(sent.messages[1].content[1].input_audio.format, 'wav');
+
+  const textRes = await transcribeProviderAudio({
+    backend: { audioProvider: 'openrouter', apiKey: 'test-only' },
+    audio: WAV,
+    model: 'google/gemini-3.5-flash-lite',
+    responseFormat: 'text',
+    fetchFn
+  });
+  assert.equal(await textRes.text(), 'Testing one two three.');
+});
+
+test('server routes OpenRouter speech, multipart transcription, and multipart image edits', async (t) => {
+  const { createLloomServer } = await import('../src/server.mjs');
+  const { once } = await import('node:events');
+  const { MockAgent, getGlobalDispatcher, setGlobalDispatcher } = await import('undici');
+  const pcm = Buffer.alloc(64, 0x22);
+  const sseBody = `${sse(audioEvent(pcm.toString('base64'), 'stop'))}data: [DONE]\n\n`;
+  const mock = new MockAgent();
+  mock.disableNetConnect();
+  mock.enableNetConnect(/^127\.0\.0\.1(?::\d+)?$/);
+  const original = getGlobalDispatcher();
+  setGlobalDispatcher(mock);
+  const pool = mock.get('https://openrouter.ai');
+  pool
+    .intercept({ path: '/api/v1/chat/completions', method: 'POST' })
+    .reply(200, sseBody, { headers: { 'content-type': 'text/event-stream' } });
+  pool
+    .intercept({ path: '/api/v1/chat/completions', method: 'POST' })
+    .reply(200, JSON.stringify({ choices: [{ message: { content: 'hello world' } }] }), {
+      headers: { 'content-type': 'application/json' }
+    });
+  let capturedImageEdit = null;
+  pool
+    .intercept({
+      path: '/api/v1/images/generations',
+      method: 'POST',
+      body(raw) {
+        capturedImageEdit = JSON.parse(raw);
+        return true;
+      }
+    })
+    .reply(200, JSON.stringify({ data: [{ b64_json: Buffer.from('png').toString('base64') }] }), {
+      headers: { 'content-type': 'application/json' }
+    });
+
+  const app = createLloomServer(
+    {
+      server: { host: '127.0.0.1', port: 0 },
+      security: { allowMissingAuth: true, apiKeys: [] },
+      logging: { metricsPersistence: false },
+      telemetry: { performanceSampler: false },
+      defaults: { speechModel: 'tts', transcriptionModel: 'stt', imageModel: 'image-edit' },
+      aliases: {
+        tts: { members: ['or-tts'] },
+        stt: { members: ['or-stt'] },
+        'image-edit': { members: ['or-img'] }
+      },
+      backends: {
+        'openrouter-audio': {
+          type: 'openai',
+          baseUrl: 'https://openrouter.ai/api/v1',
+          audioProvider: 'openrouter',
+          apiKey: 'test-only'
+        },
+        'openrouter-img': {
+          type: 'openai',
+          baseUrl: 'https://openrouter.ai/api/v1',
+          apiKey: 'test-only'
+        }
+      },
+      models: [
+        { id: 'or-tts', backend: 'openrouter-audio', kind: 'audio_speech', upstreamModel: 'openai/gpt-audio-mini' },
+        {
+          id: 'or-stt',
+          backend: 'openrouter-audio',
+          kind: 'audio_transcription',
+          upstreamModel: 'google/gemini-3.5-flash-lite'
+        },
+        {
+          id: 'or-img',
+          backend: 'openrouter-img',
+          kind: 'image',
+          input: ['text', 'image'],
+          output: ['image'],
+          upstreamModel: 'google/gemini-nano-banana-3'
+        }
+      ]
+    },
+    { logger: { error() {}, warn() {} }, upstreamDispatcher: mock }
+  );
+  t.after(async () => {
+    app.server.closeAllConnections();
+    await app.close({ stopRuntimes: false });
+    setGlobalDispatcher(original);
+    await mock.close();
+  });
+  app.server.listen(0, '127.0.0.1');
+  await once(app.server, 'listening');
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+
+  const speechRes = await fetch(`${base}/v1/audio/speech`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'tts', voice: 'speaker-a', input: 'hi there', response_format: 'wav' })
+  });
+  assert.equal(speechRes.status, 200, await speechRes.clone().text());
+  assert.deepEqual(Buffer.from(await speechRes.arrayBuffer()), buildPcm16Wav(pcm, 24000, 1));
+
+  const sttForm = new FormData();
+  sttForm.set('model', 'stt');
+  sttForm.set('file', new Blob([WAV], { type: 'audio/wav' }), 'clip.wav');
+  const sttRes = await fetch(`${base}/v1/audio/transcriptions`, { method: 'POST', body: sttForm });
+  assert.equal(sttRes.status, 200, await sttRes.clone().text());
+  assert.deepEqual(await sttRes.json(), { text: 'hello world', model: 'google/gemini-3.5-flash-lite' });
+
+  const imgForm = new FormData();
+  imgForm.set('model', 'image-edit');
+  imgForm.set('prompt', 'Make it sunny');
+  imgForm.append('image[]', new Blob([Buffer.from('fake-png')], { type: 'image/png' }), 'ref.png');
+  const imgRes = await fetch(`${base}/v1/images/edits`, { method: 'POST', body: imgForm });
+  assert.equal(imgRes.status, 200, await imgRes.clone().text());
+  assert.equal(capturedImageEdit.model, 'google/gemini-nano-banana-3');
+  assert.equal(capturedImageEdit.input_references.length, 1);
+  assert.ok(capturedImageEdit.input_references[0].image_url.url.startsWith('data:image/png;base64,'));
   mock.assertNoPendingInterceptors();
 });

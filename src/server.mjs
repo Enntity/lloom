@@ -6,7 +6,7 @@ import { executeWebFunction, webFunctionStatus } from './web-functions.mjs';
 import { createPerformanceSampler } from './performance-sampler.mjs';
 import { prepareVideoRequest, videoCatalog } from './video-contracts.mjs';
 import { generateProviderVideo } from './video-providers.mjs';
-import { generateProviderAudio } from './audio-providers.mjs';
+import { generateProviderAudio, generateProviderSpeech, transcribeProviderAudio } from './audio-providers.mjs';
 import http from 'node:http';
 import { readErrorDiagnostic, streamProviderError } from './protocol/upstream-error.mjs';
 import { fetchWithStreamProgress } from './protocol/stream-progress.mjs';
@@ -1008,6 +1008,50 @@ function multipartTextField(buffer, contentTypeValue, fieldName) {
   if (!boundary) return null;
   const part = parseMultipartBody(buffer, boundary).find((candidate) => candidate.name === fieldName);
   return part ? part.content.toString('utf8').trim() : null;
+}
+
+function multipartPartFilename(headers) {
+  const match = String(headers).match(/content-disposition:[^\r\n]*\bfilename="([^"]+)"/i);
+  return match?.[1] ?? null;
+}
+
+function multipartPartContentType(headers) {
+  const match = String(headers).match(/(?:^|\r?\n)content-type:\s*([^\r\n;]+)/i);
+  return match?.[1]?.trim() ?? '';
+}
+
+function multipartFileFields(buffer, contentTypeValue, fieldNames) {
+  const boundary = parseMultipartBoundary(contentTypeValue);
+  if (!boundary) return [];
+  const wanted = new Set(Array.isArray(fieldNames) ? fieldNames : [fieldNames]);
+  return parseMultipartBody(buffer, boundary)
+    .filter((candidate) => wanted.has(candidate.name))
+    .map((part) => ({
+      name: part.name,
+      filename: multipartPartFilename(part.headers) ?? '',
+      contentType: multipartPartContentType(part.headers) || 'application/octet-stream',
+      content: part.content
+    }));
+}
+
+function multipartFileField(buffer, contentTypeValue, fieldName) {
+  return multipartFileFields(buffer, contentTypeValue, [fieldName])[0] ?? null;
+}
+
+function decodeAudioDataInput(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const trimmed = value.trim();
+  const dataUri = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(trimmed);
+  if (dataUri) {
+    return {
+      mimeType: dataUri[1].trim(),
+      buffer: Buffer.from(dataUri[2].replace(/\s+/g, ''), 'base64')
+    };
+  }
+  return {
+    mimeType: 'audio/wav',
+    buffer: Buffer.from(trimmed, 'base64')
+  };
 }
 
 function multipartWithTextField(buffer, contentTypeValue, fieldName, value) {
@@ -4262,6 +4306,62 @@ export function createLloomServer(
       return;
     }
 
+    const isOpenRouterBackend = (() => {
+      try {
+        return new URL(resolved.backend.baseUrl).hostname === 'openrouter.ai';
+      } catch {
+        return false;
+      }
+    })();
+
+    if (isOpenRouterBackend) {
+      const prompt = multipartTextField(raw, type, 'prompt');
+      if (!prompt) {
+        sendJson(res, 400, errorBody('image edit request requires prompt', { code: 'invalid_multipart' }));
+        return;
+      }
+      const images = multipartFileFields(raw, type, ['image', 'image[]']);
+      if (!images.length) {
+        sendJson(res, 400, errorBody('image edit request requires at least one image', { code: 'invalid_multipart' }));
+        return;
+      }
+      const size = multipartTextField(raw, type, 'size');
+      const responseFormat = multipartTextField(raw, type, 'response_format');
+      const jsonBody = {
+        model: resolved.model.upstreamModel,
+        prompt,
+        ...(size ? { size } : {}),
+        ...(responseFormat ? { response_format: responseFormat } : {}),
+        input_references: images.map((img) => {
+          const mime = /^image\/(png|jpeg|webp)$/i.test(img.contentType) ? img.contentType : 'image/png';
+          return {
+            type: 'image_url',
+            image_url: { url: `data:${mime};base64,${img.content.toString('base64')}` }
+          };
+        })
+      };
+      await recordModelRequest(
+        {
+          route: '/v1/images/edits',
+          resolved,
+          stream: false,
+          req,
+          res
+        },
+        async ({ signal, timing, watchdog }) => {
+          watchdog.arm();
+          const upstream = await fetchModelUpstream(req, resolved, {
+            path: '/v1/images/generations',
+            signal,
+            dispatcher: longRunningMediaDispatcher,
+            body: jsonBody
+          });
+          return proxyRawResponse(res, upstream, { signal, timing, corsConfig: config });
+        }
+      );
+      return;
+    }
+
     let upstreamBody;
     try {
       upstreamBody = multipartWithTextField(raw, type, 'model', resolved.model.upstreamModel);
@@ -4591,11 +4691,20 @@ export function createLloomServer(
       },
       async ({ signal, timing, progress, watchdog }) => {
         watchdog.arm();
-        const upstream = await fetchModelUpstream(req, resolved, {
-          path: '/v1/audio/speech',
-          signal,
-          body: normalized
-        });
+        const upstream =
+          resolved.backend.audioProvider === 'openrouter'
+            ? await generateProviderSpeech({
+                backend: resolved.backend,
+                body: egressBody(resolved, '/v1/audio/speech', normalized),
+                signal,
+                dispatcher: longRunningMediaDispatcher,
+                timeoutMs: resolved.backend.timeoutMs ?? 180000
+              })
+            : await fetchModelUpstream(req, resolved, {
+                path: '/v1/audio/speech',
+                signal,
+                body: normalized
+              });
         if (wantsStream) {
           if (!upstream.ok) {
             // Let upstream validation errors (400/404/…) surface as buffered JSON
@@ -4651,6 +4760,10 @@ export function createLloomServer(
       const { resolved, error } = await resolveSpeechModelOrError(modelId);
       if (error) {
         sendJson(res, error.error?.code === 'unknown_model' ? 404 : 400, error);
+        return;
+      }
+      if (resolved.backend.audioProvider === 'openrouter') {
+        await proxySpeechJson(req, res, { ...fields, model: modelId });
         return;
       }
       let upstreamBody;
@@ -4873,14 +4986,35 @@ export function createLloomServer(
         },
         async ({ signal, timing, watchdog }) => {
           watchdog.arm();
-          const upstream = await fetchModelUpstream(req, resolved, {
-            path: '/v1/audio/transcriptions',
-            signal,
-            body: {
-              ...body,
-              model: resolved.model.upstreamModel
-            }
-          });
+          const upstream =
+            resolved.backend.audioProvider === 'openrouter'
+              ? await (() => {
+                  const decoded = decodeAudioDataInput(body.audio ?? body.file);
+                  if (!decoded?.buffer?.length) {
+                    throw Object.assign(new Error('transcription request requires audio'), { statusCode: 400 });
+                  }
+                  return transcribeProviderAudio({
+                    backend: resolved.backend,
+                    audio: decoded.buffer,
+                    mimeType: body.mime_type ?? decoded.mimeType,
+                    filename: body.filename ?? '',
+                    model: resolved.model.upstreamModel,
+                    language: body.language ?? null,
+                    prompt: body.prompt ?? null,
+                    responseFormat: body.response_format ?? 'json',
+                    signal,
+                    dispatcher: longRunningMediaDispatcher,
+                    timeoutMs: resolved.backend.timeoutMs ?? 180000
+                  });
+                })()
+              : await fetchModelUpstream(req, resolved, {
+                  path: '/v1/audio/transcriptions',
+                  signal,
+                  body: {
+                    ...body,
+                    model: resolved.model.upstreamModel
+                  }
+                });
           return proxyRawResponse(res, upstream, { signal, timing, corsConfig: config });
         }
       );
@@ -4903,6 +5037,49 @@ export function createLloomServer(
     const { resolved, error } = await resolveTranscriptionModel(modelId);
     if (error) {
       sendJson(res, 400, error);
+      return;
+    }
+    if (resolved.backend.audioProvider === 'openrouter') {
+      const audioFile = multipartFileField(raw, type, 'file');
+      if (!audioFile?.content?.length) {
+        sendJson(
+          res,
+          400,
+          errorBody('transcription multipart request is missing file', {
+            code: 'invalid_multipart'
+          })
+        );
+        return;
+      }
+      const language = multipartTextField(raw, type, 'language');
+      const prompt = multipartTextField(raw, type, 'prompt');
+      const responseFormat = multipartTextField(raw, type, 'response_format') ?? 'json';
+      await recordModelRequest(
+        {
+          route: '/v1/audio/transcriptions',
+          resolved,
+          stream: false,
+          req,
+          res
+        },
+        async ({ signal, timing, watchdog }) => {
+          watchdog.arm();
+          const upstream = await transcribeProviderAudio({
+            backend: resolved.backend,
+            audio: audioFile.content,
+            mimeType: audioFile.contentType,
+            filename: audioFile.filename,
+            model: resolved.model.upstreamModel,
+            language,
+            prompt,
+            responseFormat,
+            signal,
+            dispatcher: longRunningMediaDispatcher,
+            timeoutMs: resolved.backend.timeoutMs ?? 180000
+          });
+          return proxyRawResponse(res, upstream, { signal, timing, corsConfig: config });
+        }
+      );
       return;
     }
     let upstreamBody;
