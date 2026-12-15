@@ -261,21 +261,59 @@ export async function generateProviderVideo({
       }
     );
   } else {
-    const { model, prompt, duration, resolution, aspect_ratio, frame_images } = body;
-    if (
-      !Array.isArray(frame_images) ||
-      !frame_images.length ||
-      frame_images.some((f) => !String(f.image_url?.url || '').startsWith('data:image/'))
-    )
+    const { model, prompt, duration, resolution, aspect_ratio } = body;
+    let frameImages = body.frame_images;
+    if (frameImages === undefined) {
+      const normalized = [];
+      const firstFrame = body.first_frame ?? body.image;
+      const lastFrame = body.last_frame ?? body.last_frame_image;
+      if (firstFrame !== undefined && firstFrame !== null && firstFrame !== '') {
+        if (!String(firstFrame).startsWith('data:image/')) throw new Error('Frame image data URIs required');
+        normalized.push({ image_url: { url: String(firstFrame) }, frame_type: 'first_frame' });
+      }
+      if (lastFrame !== undefined && lastFrame !== null && lastFrame !== '') {
+        if (!String(lastFrame).startsWith('data:image/')) throw new Error('Frame image data URIs required');
+        normalized.push({ image_url: { url: String(lastFrame) }, frame_type: 'last_frame' });
+      }
+      if (normalized.length) frameImages = normalized;
+    } else if (
+      !Array.isArray(frameImages) ||
+      !frameImages.length ||
+      frameImages.some((f) => !String(f.image_url?.url || '').startsWith('data:image/'))
+    ) {
       throw new Error('Frame image data URIs required');
+    }
+    const cleanPrompt = typeof prompt === 'string' ? prompt.trim() : '';
+    if (!cleanPrompt && !frameImages?.length) throw new Error('Video prompt or frame image data URIs required');
+
+    let resolvedAspectRatio = aspect_ratio;
+    let resolvedResolution = resolution;
+    const width = Number(body.width);
+    const height = Number(body.height);
+    if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+      if (!resolvedAspectRatio) {
+        const ratio = width / height;
+        if (Math.abs(ratio - 1) < 0.08) resolvedAspectRatio = '1:1';
+        else if (Math.abs(ratio - 16 / 9) < 0.12) resolvedAspectRatio = '16:9';
+        else if (Math.abs(ratio - 9 / 16) < 0.08) resolvedAspectRatio = '9:16';
+        else if (Math.abs(ratio - 4 / 3) < 0.1) resolvedAspectRatio = '4:3';
+        else if (Math.abs(ratio - 3 / 4) < 0.1) resolvedAspectRatio = '3:4';
+        else resolvedAspectRatio = ratio >= 1 ? '16:9' : '9:16';
+      }
+      if (!resolvedResolution) {
+        const shortSide = Math.min(width, height);
+        resolvedResolution = shortSide <= 540 ? '480p' : '720p';
+      }
+    }
+
     job = await request(`${base}/videos`, 'POST', {
       model,
-      prompt,
-      duration,
-      resolution,
-      aspect_ratio,
-      frame_images,
-      generate_audio: false
+      ...(cleanPrompt ? { prompt: cleanPrompt } : {}),
+      ...(duration != null ? { duration } : {}),
+      ...(resolvedResolution ? { resolution: resolvedResolution } : {}),
+      ...(resolvedAspectRatio ? { aspect_ratio: resolvedAspectRatio } : {}),
+      ...(frameImages?.length ? { frame_images: frameImages } : {}),
+      generate_audio: body.generate_audio === true
     });
   }
   if (!job.id) throw new Error('Video provider returned no job ID');
@@ -294,12 +332,22 @@ export async function generateProviderVideo({
     await sleepFn(pollMs);
     job = await request(jobUrl);
   }
+  let openrouterOutputUrl = `${jobUrl}/content?index=0`;
+  if (provider === 'openrouter' && typeof job.unsigned_urls?.[0] === 'string') {
+    try {
+      const candidate = new URL(job.unsigned_urls[0]);
+      if (
+        candidate.protocol === 'https:' &&
+        (candidate.hostname === 'openrouter.ai' || candidate.hostname.endsWith('.openrouter.ai'))
+      ) {
+        openrouterOutputUrl = candidate.href;
+      }
+    } catch {
+      // Keep the authenticated OpenRouter content URL when unsigned_urls is malformed.
+    }
+  }
   const output =
-    provider === 'replicate'
-      ? Array.isArray(job.output)
-        ? job.output[0]
-        : job.output
-      : job.unsigned_urls?.[0] || `${jobUrl}/content?index=0`;
+    provider === 'replicate' ? (Array.isArray(job.output) ? job.output[0] : job.output) : openrouterOutputUrl;
   const url = new URL(output);
   const replicateOutput = url.hostname === 'replicate.delivery' || url.hostname.endsWith('.replicate.delivery');
   const openrouterOutput = url.hostname === 'openrouter.ai' || url.hostname.endsWith('.openrouter.ai');

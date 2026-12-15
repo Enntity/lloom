@@ -422,3 +422,63 @@ await assert.rejects(
   }
 );
 console.log('A non-JSON provider response does not leak the provider body to callers');
+
+// OpenRouter text-to-video (no frame_images) + Runtime image/last_frame/width/height normalization
+{
+  let submittedT2v = null;
+  const t2v = await generateProviderVideo({
+    backend: { videoProvider: 'openrouter', apiKey: 'test-only' },
+    body: {
+      model: 'bytedance/seedance-2.5-flash',
+      prompt: 'Rain falling on a quiet neon street',
+      duration: 5,
+      width: 1280,
+      height: 720
+    },
+    sleepFn: async () => {},
+    fetchFn: async (url, opts) => {
+      if (opts.method === 'POST') {
+        submittedT2v = JSON.parse(opts.body);
+        return Response.json({
+          id: 'or-t2v',
+          status: 'completed',
+          unsigned_urls: ['https://external-cdn.example/v.mp4']
+        });
+      }
+      assert.equal(url, 'https://openrouter.ai/api/v1/videos/or-t2v/content?index=0');
+      assert.equal(opts.headers.Authorization, 'Bearer test-only');
+      return new Response('mp4-bytes', { headers: { 'content-type': 'video/mp4' } });
+    }
+  });
+  assert.equal(await t2v.text(), 'mp4-bytes');
+  assert.equal(submittedT2v.model, 'bytedance/seedance-2.5-flash');
+  assert.equal(submittedT2v.aspect_ratio, '16:9');
+  assert.equal(submittedT2v.resolution, '720p');
+  assert.equal(submittedT2v.frame_images, undefined);
+
+  let submittedI2v = null;
+  const i2v = await generateProviderVideo({
+    backend: { videoProvider: 'openrouter', apiKey: 'test-only' },
+    body: {
+      model: 'bytedance/seedance-2.5-flash',
+      prompt: 'Slow pan across the room',
+      duration: 5,
+      image: 'data:image/png;base64,YQ==',
+      last_frame: 'data:image/jpeg;base64,Yg=='
+    },
+    sleepFn: async () => {},
+    fetchFn: async (url, opts) => {
+      if (opts.method === 'POST') {
+        submittedI2v = JSON.parse(opts.body);
+        return Response.json({ id: 'or-i2v', status: 'completed' });
+      }
+      return new Response('mp4-i2v', { headers: { 'content-type': 'video/mp4' } });
+    }
+  });
+  assert.equal(await i2v.text(), 'mp4-i2v');
+  assert.deepEqual(submittedI2v.frame_images, [
+    { image_url: { url: 'data:image/png;base64,YQ==' }, frame_type: 'first_frame' },
+    { image_url: { url: 'data:image/jpeg;base64,Yg==' }, frame_type: 'last_frame' }
+  ]);
+  console.log('OpenRouter T2V, I2V image/last_frame normalization, and safe content fallback passed');
+}

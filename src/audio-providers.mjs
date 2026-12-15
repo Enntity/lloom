@@ -26,6 +26,48 @@ import { applyOpenRouterProviderPolicy } from './protocol/openrouter-provider.mj
 const OPENROUTER_ORIGIN = 'https://openrouter.ai';
 const CHAT_COMPLETIONS_URL = `${OPENROUTER_ORIGIN}/api/v1/chat/completions`;
 const AUDIO_FORMATS = new Set(['wav', 'mp3']);
+const SPEECH_FORMATS = new Set(['wav', 'mp3', 'pcm']);
+const TRANSCRIPTION_RESPONSE_FORMATS = new Set(['json', 'text', 'verbose_json']);
+const OPENROUTER_SPEECH_VOICES = new Set([
+  'alloy',
+  'ash',
+  'ballad',
+  'coral',
+  'echo',
+  'fable',
+  'nova',
+  'onyx',
+  'sage',
+  'shimmer',
+  'verse'
+]);
+const FALLBACK_VOICE_POOL = ['coral', 'sage', 'shimmer', 'nova', 'alloy', 'verse'];
+const OPENROUTER_PCM_SAMPLE_RATE = 24000;
+const MAX_TRANSCRIPTION_AUDIO_BYTES = 25 * 1024 * 1024;
+const AUDIO_MIME_TO_FORMAT = new Map([
+  ['audio/wav', 'wav'],
+  ['audio/x-wav', 'wav'],
+  ['audio/wave', 'wav'],
+  ['audio/mpeg', 'mp3'],
+  ['audio/mp3', 'mp3'],
+  ['audio/flac', 'flac'],
+  ['audio/x-flac', 'flac'],
+  ['audio/ogg', 'ogg'],
+  ['audio/mp4', 'm4a'],
+  ['audio/x-m4a', 'm4a'],
+  ['audio/aac', 'aac'],
+  ['audio/webm', 'webm']
+]);
+const AUDIO_EXT_TO_FORMAT = new Map([
+  ['wav', 'wav'],
+  ['mp3', 'mp3'],
+  ['flac', 'flac'],
+  ['ogg', 'ogg'],
+  ['m4a', 'm4a'],
+  ['mp4', 'm4a'],
+  ['aac', 'aac'],
+  ['webm', 'webm']
+]);
 // Caller fields that map to the provider contract. Everything else is refused
 // so a caller cannot believe local generation controls (steps, cfg, seeds)
 // were honored when the provider never received them.
@@ -454,4 +496,428 @@ function validateAudio(audio, format) {
     }
     if (!frames || at !== audio.length) malformed();
   }
+}
+
+export function resolveOpenRouterVoice(voice) {
+  const normalized = typeof voice === 'string' ? voice.trim().toLowerCase() : '';
+  if (!normalized) return 'coral';
+  if (OPENROUTER_SPEECH_VOICES.has(normalized)) return normalized;
+  let hash = 0;
+  for (let i = 0; i < normalized.length; i += 1) {
+    hash = (hash * 31 + normalized.charCodeAt(i)) >>> 0;
+  }
+  return FALLBACK_VOICE_POOL[hash % FALLBACK_VOICE_POOL.length];
+}
+
+export function buildPcm16Wav(pcm, sampleRate = OPENROUTER_PCM_SAMPLE_RATE, channels = 1) {
+  const bytes = Buffer.isBuffer(pcm) ? pcm : Buffer.from(pcm);
+  const header = Buffer.alloc(44);
+  const blockAlign = channels * 2;
+  const byteRate = sampleRate * blockAlign;
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(36 + bytes.length, 4);
+  header.write('WAVE', 8, 'ascii');
+  header.write('fmt ', 12, 'ascii');
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36, 'ascii');
+  header.writeUInt32LE(bytes.length, 40);
+  return Buffer.concat([header, bytes], 44 + bytes.length);
+}
+
+function detectAudioFormat(buffer, mimeType = '', filename = '') {
+  if (buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WAVE') {
+    return 'wav';
+  }
+  if (buffer.length >= 4 && buffer.toString('ascii', 0, 4) === 'fLaC') return 'flac';
+  if (buffer.length >= 4 && buffer.toString('ascii', 0, 4) === 'OggS') return 'ogg';
+  if (
+    buffer.length >= 3 &&
+    (buffer.toString('ascii', 0, 3) === 'ID3' || (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0))
+  ) {
+    return 'mp3';
+  }
+  if (buffer.length >= 8 && buffer.toString('ascii', 4, 8) === 'ftyp') return 'm4a';
+  const cleanMime = String(mimeType || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  if (AUDIO_MIME_TO_FORMAT.has(cleanMime)) return AUDIO_MIME_TO_FORMAT.get(cleanMime);
+  const extMatch = /\.([a-z0-9]+)$/i.exec(String(filename || '').trim());
+  if (extMatch && AUDIO_EXT_TO_FORMAT.has(extMatch[1].toLowerCase())) {
+    return AUDIO_EXT_TO_FORMAT.get(extMatch[1].toLowerCase());
+  }
+  return 'wav';
+}
+
+function createPcmAudioStream(body, signal, maxBytes, maxEventBytes) {
+  if (!body) throw new Error('Audio provider returned no audio');
+  return new ReadableStream({
+    async start(controller) {
+      let decodedBytes = 0;
+      let rawBytes = 0;
+      let pending = '';
+      let sawDone = false;
+      let sawFinish = false;
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      const reader = body.getReader?.();
+      const iterator = reader ? null : body[Symbol.asyncIterator]();
+      let abort;
+      const aborted = new Promise((_, reject) => {
+        abort = () => reject(new Error('Speech generation timed out or was cancelled'));
+        signal.addEventListener('abort', abort, { once: true });
+      });
+
+      const ingest = (data) => {
+        if (data.trim() === '[DONE]') {
+          sawDone = true;
+          return;
+        }
+        let event;
+        try {
+          event = JSON.parse(data);
+        } catch {
+          throw new Error('Audio provider sent a malformed event');
+        }
+        if (event?.error) throw new Error('Audio provider returned an error event');
+        const choice = event?.choices?.find((value) => value.index === 0);
+        if (choice?.finish_reason != null) {
+          if (choice.finish_reason !== 'stop') throw new Error('Audio provider generation did not finish successfully');
+          sawFinish = true;
+        }
+        const data64 = choice?.delta?.audio?.data;
+        if (data64 === undefined || data64 === '') return;
+        if (typeof data64 !== 'string' || data64.length % 4 || !BASE64_CHUNK.test(data64)) {
+          throw new Error('Audio provider sent an invalid audio chunk');
+        }
+        const chunk = Buffer.from(data64, 'base64');
+        if (chunk.toString('base64') !== data64) throw new Error('Audio provider sent an invalid audio chunk');
+        decodedBytes += chunk.length;
+        if (decodedBytes > maxBytes) throw new Error('Audio generation exceeded the size limit');
+        controller.enqueue(new Uint8Array(chunk));
+      };
+
+      try {
+        while (!sawDone) {
+          if (signal.aborted) throw new Error('Speech generation timed out or was cancelled');
+          let next;
+          try {
+            next = await Promise.race([reader ? reader.read() : iterator.next(), aborted]);
+          } catch {
+            throw new Error(
+              signal.aborted ? 'Speech generation timed out or was cancelled' : 'Audio provider stream failed'
+            );
+          }
+          if (next.done) break;
+          rawBytes += next.value.byteLength;
+          if (rawBytes > maxBytes * 2 + maxEventBytes) throw new Error('Audio provider stream exceeded the size limit');
+          pending += decoder.decode(next.value, { stream: true });
+          let match;
+          while ((match = /\r?\n\r?\n/.exec(pending))) {
+            const block = pending.slice(0, match.index);
+            pending = pending.slice(match.index + match[0].length);
+            if (Buffer.byteLength(block) > maxEventBytes)
+              throw new Error('Audio provider event exceeded the size limit');
+            const data = block
+              .split(/\r?\n/)
+              .filter((line) => line.startsWith('data:'))
+              .map((line) => line.slice(5).replace(/^ /, ''))
+              .join('\n');
+            if (data) ingest(data);
+            if (sawDone) break;
+          }
+          if (Buffer.byteLength(pending) > maxEventBytes)
+            throw new Error('Audio provider event exceeded the size limit');
+        }
+        pending += decoder.decode();
+        if (!sawDone && pending.trim()) throw new Error('Audio provider stream ended mid-event');
+        if (!sawDone && !sawFinish) throw new Error('Audio provider stream ended without a completion marker');
+        if (!decodedBytes) throw new Error('Audio provider returned no audio');
+        controller.close();
+      } catch (error) {
+        controller.error(error);
+      } finally {
+        signal.removeEventListener('abort', abort);
+        await boundedCleanup(() => (reader ? reader.cancel() : (body.cancel?.() ?? iterator.return?.())));
+        reader?.releaseLock();
+      }
+    }
+  });
+}
+
+/**
+ * OpenRouter text-to-speech adapter (`POST /v1/audio/speech` -> OpenRouter
+ * `/api/v1/chat/completions` with `modalities: ['text', 'audio']`, `audio.format: 'pcm16'`).
+ */
+export async function generateProviderSpeech({
+  backend,
+  body,
+  signal,
+  fetchFn = undiciFetch,
+  dispatcher,
+  timeoutMs = 180000,
+  maxBytes = DEFAULT_MAX_BYTES,
+  maxEventBytes = DEFAULT_MAX_EVENT_BYTES
+}) {
+  if (backend?.audioProvider !== 'openrouter') throw new Error('Unsupported speech provider');
+  const key = backend.apiKeyEnv ? process.env[backend.apiKeyEnv] : backend.apiKey;
+  if (!key) throw new Error('Speech backend credential is not configured');
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw invalid('Speech request body is required');
+  }
+  const model = typeof body.model === 'string' ? body.model.trim() : '';
+  if (!model || model.length > 200 || /\s/.test(model)) throw invalid('A valid speech model is required');
+  const input = boundedText(body.input ?? body.text, 'input');
+  if (!input) throw invalid('Speech request requires non-empty input text');
+  const format = String(body.response_format ?? body.format ?? 'wav')
+    .trim()
+    .toLowerCase();
+  if (!SPEECH_FORMATS.has(format)) throw invalid('Speech format must be wav, mp3, or pcm');
+  const wantsStream = body.stream === true && format === 'pcm';
+  const voice = resolveOpenRouterVoice(body.voice);
+
+  const systemLines = [
+    'You are a text-to-speech engine. Read the user message aloud verbatim without adding, omitting, commenting on, or answering the text.'
+  ];
+  const instructions = boundedText(body.instructions ?? body.instruct, 'instructions');
+  if (instructions) systemLines.push(`Voice and delivery direction: ${instructions}`);
+  const language = boundedText(body.language, 'language');
+  if (language) systemLines.push(`Language: ${language}`);
+  const speed = body.speed != null ? Number(body.speed) : null;
+  if (speed != null && Number.isFinite(speed) && speed >= 0.5 && speed <= 2.0 && Math.abs(speed - 1) > 0.05) {
+    systemLines.push(`Speaking pace: ${speed < 1 ? 'slower' : 'faster'} (${speed}x).`);
+  }
+
+  const payload = applyOpenRouterProviderPolicy(
+    {
+      model,
+      messages: [
+        { role: 'system', content: systemLines.join('\n') },
+        { role: 'user', content: input }
+      ],
+      modalities: ['text', 'audio'],
+      audio: { voice, format: 'pcm16' },
+      stream: true
+    },
+    { ...backend, baseUrl: OPENROUTER_ORIGIN }
+  );
+
+  const boundedSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeoutMs)]);
+  let response;
+  try {
+    response = await fetchFn(CHAT_COMPLETIONS_URL, {
+      method: 'POST',
+      signal: boundedSignal,
+      redirect: 'error',
+      ...(dispatcher ? { dispatcher } : {}),
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        'User-Agent': 'LLooM'
+      },
+      body: JSON.stringify(payload)
+    });
+  } catch {
+    if (boundedSignal.aborted) throw new Error('Speech generation timed out or was cancelled');
+    throw new Error('Speech provider request failed');
+  }
+  if (boundedSignal.aborted) {
+    await closeBody(response?.body);
+    throw new Error('Speech generation timed out or was cancelled');
+  }
+  if (!response.ok) {
+    await closeBody(response.body);
+    const error = new Error(`Speech provider openrouter returned HTTP ${response.status}`);
+    error.statusCode = response.status;
+    throw error;
+  }
+  const contentType = response.headers.get('content-type') ?? '';
+  if (contentType && !contentType.toLowerCase().includes('text/event-stream')) {
+    await closeBody(response.body);
+    throw new Error('Speech provider returned a non-SSE response');
+  }
+
+  const baseHeaders = {
+    'x-lloom-provider': 'openrouter',
+    'x-lloom-provider-origin': OPENROUTER_ORIGIN,
+    'x-lloom-audio-format': format,
+    'x-lloom-speech-voice': voice,
+    'x-lloom-sample-rate': String(OPENROUTER_PCM_SAMPLE_RATE),
+    'x-lloom-upstream-model': model
+  };
+
+  if (wantsStream) {
+    const pcmStream = createPcmAudioStream(response.body, boundedSignal, maxBytes, maxEventBytes);
+    return new Response(pcmStream, {
+      status: 200,
+      headers: {
+        'content-type': 'audio/pcm',
+        ...baseHeaders
+      }
+    });
+  }
+
+  let pcm;
+  try {
+    pcm = await collectAudio(response.body, boundedSignal, maxBytes, maxEventBytes);
+  } catch (error) {
+    await closeBody(response.body);
+    throw error;
+  }
+  if (format === 'pcm') {
+    return new Response(pcm, {
+      status: 200,
+      headers: {
+        'content-type': 'audio/pcm',
+        'content-length': String(pcm.length),
+        ...baseHeaders
+      }
+    });
+  }
+  const wav = buildPcm16Wav(pcm, OPENROUTER_PCM_SAMPLE_RATE, 1);
+  validateAudio(wav, 'wav');
+  const out = format === 'mp3' ? await convertAudio(wav, 'mp3', boundedSignal, maxBytes) : wav;
+  return new Response(out, {
+    status: 200,
+    headers: {
+      'content-type': format === 'mp3' ? 'audio/mpeg' : 'audio/wav',
+      'content-length': String(out.length),
+      ...baseHeaders
+    }
+  });
+}
+
+/**
+ * OpenRouter speech-to-text adapter (`POST /v1/audio/transcriptions` -> OpenRouter
+ * `/api/v1/chat/completions` with `input_audio`).
+ */
+export async function transcribeProviderAudio({
+  backend,
+  audio,
+  mimeType = '',
+  filename = '',
+  model,
+  language = null,
+  prompt = null,
+  responseFormat = 'json',
+  signal,
+  fetchFn = undiciFetch,
+  dispatcher,
+  timeoutMs = 180000
+}) {
+  if (backend?.audioProvider !== 'openrouter') throw new Error('Unsupported transcription provider');
+  const key = backend.apiKeyEnv ? process.env[backend.apiKeyEnv] : backend.apiKey;
+  if (!key) throw new Error('Transcription backend credential is not configured');
+  const cleanModel = typeof model === 'string' ? model.trim() : '';
+  if (!cleanModel || cleanModel.length > 200 || /\s/.test(cleanModel)) {
+    throw invalid('A valid transcription model is required');
+  }
+  const audioBuffer = Buffer.isBuffer(audio) ? audio : Buffer.from(audio ?? []);
+  if (!audioBuffer.length) throw invalid('Transcription request requires non-empty audio');
+  if (audioBuffer.length > MAX_TRANSCRIPTION_AUDIO_BYTES) {
+    throw invalid(`Transcription audio exceeds ${MAX_TRANSCRIPTION_AUDIO_BYTES} bytes`);
+  }
+  const cleanFormat = String(responseFormat || 'json')
+    .trim()
+    .toLowerCase();
+  if (!TRANSCRIPTION_RESPONSE_FORMATS.has(cleanFormat)) {
+    throw invalid('response_format must be json, text, or verbose_json');
+  }
+
+  const audioFormat = detectAudioFormat(audioBuffer, mimeType, filename);
+  const systemLines = [
+    'You are a speech-to-text transcription engine. Transcribe the spoken audio accurately and verbatim. Output ONLY the plain transcript text with no markdown, labels, timestamps, quotes, or commentary. If there is no intelligible speech, output an empty string.'
+  ];
+  const cleanLanguage = boundedText(language, 'language');
+  if (cleanLanguage) systemLines.push(`Expected spoken language: ${cleanLanguage}`);
+  const cleanPrompt = boundedText(prompt, 'prompt');
+  if (cleanPrompt) systemLines.push(`Context / terminology hint: ${cleanPrompt}`);
+
+  const payload = applyOpenRouterProviderPolicy(
+    {
+      model: cleanModel,
+      messages: [
+        { role: 'system', content: systemLines.join('\n') },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Transcribe this audio verbatim.' },
+            {
+              type: 'input_audio',
+              input_audio: { data: audioBuffer.toString('base64'), format: audioFormat }
+            }
+          ]
+        }
+      ],
+      temperature: 0
+    },
+    { ...backend, baseUrl: OPENROUTER_ORIGIN }
+  );
+
+  const boundedSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeoutMs)]);
+  let response;
+  try {
+    response = await fetchFn(CHAT_COMPLETIONS_URL, {
+      method: 'POST',
+      signal: boundedSignal,
+      redirect: 'error',
+      ...(dispatcher ? { dispatcher } : {}),
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        'User-Agent': 'LLooM'
+      },
+      body: JSON.stringify(payload)
+    });
+  } catch {
+    if (boundedSignal.aborted) throw new Error('Transcription timed out or was cancelled');
+    throw new Error('Transcription provider request failed');
+  }
+  if (!response.ok) {
+    await closeBody(response.body);
+    const error = new Error(`Transcription provider openrouter returned HTTP ${response.status}`);
+    error.statusCode = response.status;
+    throw error;
+  }
+  let parsed;
+  try {
+    parsed = await response.json();
+  } catch {
+    throw new Error('Transcription provider returned a non-JSON response');
+  }
+  const rawContent = parsed?.choices?.[0]?.message?.content;
+  const text = Array.isArray(rawContent)
+    ? rawContent
+        .map((part) => (typeof part === 'string' ? part : (part?.text ?? '')))
+        .join('')
+        .trim()
+    : typeof rawContent === 'string'
+      ? rawContent.trim()
+      : '';
+
+  const headers = {
+    'x-lloom-provider': 'openrouter',
+    'x-lloom-provider-origin': OPENROUTER_ORIGIN,
+    'x-lloom-upstream-model': cleanModel
+  };
+  if (cleanFormat === 'text') {
+    return new Response(text, {
+      status: 200,
+      headers: { 'content-type': 'text/plain; charset=utf-8', ...headers }
+    });
+  }
+  const bodyObj =
+    cleanFormat === 'verbose_json'
+      ? { task: 'transcribe', language: cleanLanguage ?? 'en', text, model: cleanModel }
+      : { text, model: cleanModel };
+  return new Response(JSON.stringify(bodyObj), {
+    status: 200,
+    headers: { 'content-type': 'application/json; charset=utf-8', ...headers }
+  });
 }
