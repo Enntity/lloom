@@ -91,10 +91,17 @@ export function metricUsageFromOpenAI(usage) {
   if (!hasInput && !hasOutput && !hasTotal) return null;
   const inputTokens = Number(usage.prompt_tokens ?? usage.input_tokens ?? 0);
   const outputTokens = Number(usage.completion_tokens ?? usage.output_tokens ?? 0);
+  const rawCached =
+    usage.prompt_tokens_details?.cached_tokens ??
+    usage.input_tokens_details?.cached_tokens ??
+    usage.cache_read_input_tokens ??
+    usage.cached_tokens;
+  const cachedTokens = rawCached != null && Number.isFinite(Number(rawCached)) ? Math.max(0, Number(rawCached)) : null;
   return {
     input_tokens: inputTokens,
     output_tokens: outputTokens,
-    total_tokens: Number(usage.total_tokens ?? inputTokens + outputTokens)
+    total_tokens: Number(usage.total_tokens ?? inputTokens + outputTokens),
+    ...(cachedTokens != null ? { cached_tokens: cachedTokens } : {})
   };
 }
 

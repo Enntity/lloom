@@ -1175,6 +1175,17 @@ function metricOutputTokens(entry) {
   return 0;
 }
 
+function metricCachedTokens(entry) {
+  const raw =
+    entry.usage?.cached_tokens ??
+    entry.usage?.prompt_tokens_details?.cached_tokens ??
+    entry.usage?.input_tokens_details?.cached_tokens ??
+    entry.usage?.cache_read_input_tokens;
+  if (raw == null) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 function safeCallerPart(value) {
   const text = String(value ?? '')
     .trim()
@@ -1243,11 +1254,21 @@ function mergeGenerationIntervals(intervals) {
 const GENERATION_INTERVAL_HORIZON_MS = 3600_000;
 const MAX_GENERATION_INTERVALS = 1024;
 
-function settleGenerationIntervals(bucket, cutoff = Infinity) {
-  const intervals = bucket.generationIntervals;
+function settleIntervals(intervals, cutoff = Infinity) {
   let settled = Math.max(0, intervals.length - MAX_GENERATION_INTERVALS);
   while (settled < intervals.length && intervals[settled][1] < cutoff) settled += 1;
-  for (const [start, end] of intervals.splice(0, settled)) bucket.settledGenerationMs += end - start;
+  let elapsed = 0;
+  for (const [start, end] of intervals.splice(0, settled)) elapsed += end - start;
+  return elapsed;
+}
+
+function settleGenerationIntervals(bucket, cutoff = Infinity) {
+  bucket.settledGenerationMs += settleIntervals(bucket.generationIntervals, cutoff);
+  return bucket;
+}
+
+function settleRequestIntervals(bucket, cutoff = Infinity) {
+  bucket.settledRequestMs += settleIntervals(bucket.requestIntervals, cutoff);
   return bucket;
 }
 
@@ -1255,7 +1276,7 @@ function restoreMetricBucket(target, source, cutoff) {
   if (!source || typeof source !== 'object') return target;
   for (const key of Object.keys(target)) {
     if (key === 'id') continue;
-    if (key === 'generationIntervals') {
+    if (key === 'generationIntervals' || key === 'requestIntervals') {
       target[key] = mergeGenerationIntervals(
         (Array.isArray(source[key]) ? source[key] : []).filter(
           (interval) =>
@@ -1277,9 +1298,13 @@ function restoreMetricBucket(target, source, cutoff) {
     }
     if (source[key] != null && Number.isFinite(Number(source[key]))) target[key] = Number(source[key]);
   }
-  // Older history has only summed request generation time; retain it as an estimate.
+  // Older history has only summed request/generation time; retain them as estimates.
   if (source.untrackedGenerationMs == null) target.untrackedGenerationMs = target.generationDurationMs;
-  return settleGenerationIntervals(target, cutoff);
+  if (source.untrackedRequestMs == null && source.settledRequestMs == null && !Array.isArray(source.requestIntervals)) {
+    target.untrackedRequestMs = target.durationMs;
+  }
+  settleGenerationIntervals(target, cutoff);
+  return settleRequestIntervals(target, cutoff);
 }
 
 function restoreMetricMap(entries, cutoff) {
@@ -1316,10 +1341,14 @@ function mergeMetricBucket(target, source) {
     'generationDurationMs',
     'untrackedGenerationMs',
     'settledGenerationMs',
+    'untrackedRequestMs',
+    'settledRequestMs',
     'decodeTokens',
     'decodeSamples',
     'estimatedDecodeSamples',
     'inputTokens',
+    'cachedTokens',
+    'cacheTrackedInputTokens',
     'outputTokens',
     'totalTokens'
   ]) {
@@ -1337,6 +1366,7 @@ function mergeMetricBucket(target, source) {
   target.generationIntervals = mergeGenerationIntervals(
     target.generationIntervals.concat(source.generationIntervals || [])
   );
+  target.requestIntervals = mergeGenerationIntervals(target.requestIntervals.concat(source.requestIntervals || []));
   target.recentDecodeRates = target.recentDecodeRates.concat(source.recentDecodeRates || []).slice(-10);
   if (source.last && (!target.last || String(source.last.at || '') >= String(target.last.at || '')))
     target.last = source.last;
@@ -1431,10 +1461,22 @@ export function createMetricsStore({ maxRecent = 200, initialSnapshot = null } =
         if (entry.usage?.output_tokens == null) bucket.estimatedDecodeSamples += 1;
       }
     }
-    bucket.inputTokens += entry.usage?.input_tokens ?? 0;
+    const inputTokens = Number(entry.usage?.input_tokens ?? 0);
+    const cachedTokens = metricCachedTokens(entry);
+    bucket.inputTokens += inputTokens;
+    if (cachedTokens != null && inputTokens > 0) {
+      bucket.cachedTokens += Math.min(cachedTokens, inputTokens);
+      bucket.cacheTrackedInputTokens += inputTokens;
+    }
     const outputTokens = metricOutputTokens(entry);
     bucket.outputTokens += outputTokens;
-    bucket.totalTokens += entry.usage?.total_tokens ?? (entry.usage?.input_tokens ?? 0) + outputTokens;
+    bucket.totalTokens += entry.usage?.total_tokens ?? inputTokens + outputTokens;
+    const endedAt = Date.parse(entry.at);
+    if (Number.isFinite(endedAt) && entry.durationMs > 0 && (inputTokens > 0 || outputTokens > 0)) {
+      const startedAt = endedAt - entry.durationMs;
+      bucket.requestIntervals = mergeGenerationIntervals([...bucket.requestIntervals, [startedAt, endedAt]]);
+      settleRequestIntervals(bucket, endedAt - GENERATION_INTERVAL_HORIZON_MS);
+    }
     bucket.last = {
       at: entry.at,
       status: entry.status,
@@ -1540,8 +1582,9 @@ export function createMetricsStore({ maxRecent = 200, initialSnapshot = null } =
             ...group.routes.values(),
             ...group.requested.values()
           ]) {
-            if (!bucket.generationIntervals.length) continue;
+            if (!bucket.generationIntervals.length && !bucket.requestIntervals.length) continue;
             settleGenerationIntervals(bucket);
+            settleRequestIntervals(bucket);
             serializedDays.delete(date);
           }
         }
@@ -1756,7 +1799,33 @@ function rollingMetricWindow(entries, now, windowMs, model) {
   const cutoff = now - windowMs;
   const selected = entries.filter((entry) => (!model || entry.model === model) && Date.parse(entry.at) >= cutoff);
   const errors = selected.reduce((sum, entry) => sum + (entry.ok ? 0 : 1), 0);
+  const inputTokens = selected.reduce((sum, entry) => sum + Number(entry.usage?.input_tokens ?? 0), 0);
+  let cachedTokens = 0;
+  let cacheTrackedInputTokens = 0;
+  const requestIntervals = [];
+  for (const entry of selected) {
+    const inp = Number(entry.usage?.input_tokens ?? 0);
+    const cached = metricCachedTokens(entry);
+    if (cached != null && inp > 0) {
+      cachedTokens += Math.min(cached, inp);
+      cacheTrackedInputTokens += inp;
+    }
+    const endedAt = Date.parse(entry.at);
+    const out = metricOutputTokens(entry);
+    if (Number.isFinite(endedAt) && entry.durationMs > 0 && (inp > 0 || out > 0)) {
+      requestIntervals.push([endedAt - entry.durationMs, endedAt]);
+    }
+  }
   const outputTokens = selected.reduce((sum, entry) => sum + metricOutputTokens(entry), 0);
+  const totalTokens = selected.reduce(
+    (sum, entry) =>
+      sum + Number(entry.usage?.total_tokens ?? Number(entry.usage?.input_tokens ?? 0) + metricOutputTokens(entry)),
+    0
+  );
+  const activeRequestMs = mergeGenerationIntervals(requestIntervals).reduce(
+    (sum, [start, end]) => sum + end - start,
+    0
+  );
   const decodeTokens = selected.reduce((sum, entry) => {
     const tokens = metricOutputTokens(entry);
     return sum + (entry.stream && entry.lastContentMs != null && tokens > 1 ? tokens - 1 : 0);
@@ -1766,14 +1835,22 @@ function rollingMetricWindow(entries, now, windowMs, model) {
     if (!entry.stream || tokens <= 1 || entry.firstContentMs == null || entry.lastContentMs == null) return sum;
     return sum + Math.max(1, entry.lastContentMs - entry.firstContentMs);
   }, 0);
+  const cacheHitRate = cacheTrackedInputTokens > 0 ? Number((cachedTokens / cacheTrackedInputTokens).toFixed(4)) : null;
   return {
     windowMs,
     requests: selected.length,
     errors,
+    inputTokens,
+    cachedTokens,
+    cacheTrackedInputTokens,
+    cacheHitRate,
+    cacheHitPercent: cacheHitRate == null ? null : Number((cacheHitRate * 100).toFixed(1)),
     outputTokens,
+    totalTokens,
     decodeTokens,
     outputTokensPerSecond:
-      generationDurationMs > 0 ? Number((decodeTokens / (generationDurationMs / 1000)).toFixed(2)) : 0
+      generationDurationMs > 0 ? Number((decodeTokens / (generationDurationMs / 1000)).toFixed(2)) : 0,
+    totalTokensPerSecond: activeRequestMs > 0 ? Number((totalTokens / (activeRequestMs / 1000)).toFixed(2)) : 0
   };
 }
 
@@ -1800,11 +1877,16 @@ function emptyMetricBucket(id) {
     untrackedGenerationMs: 0,
     settledGenerationMs: 0,
     generationIntervals: [],
+    untrackedRequestMs: 0,
+    settledRequestMs: 0,
+    requestIntervals: [],
     decodeTokens: 0,
     decodeSamples: 0,
     estimatedDecodeSamples: 0,
     recentDecodeRates: [],
     inputTokens: 0,
+    cachedTokens: 0,
+    cacheTrackedInputTokens: 0,
     outputTokens: 0,
     totalTokens: 0,
     last: null
@@ -1812,27 +1894,71 @@ function emptyMetricBucket(id) {
 }
 
 function finalizeMetricBucket(bucket, includeIntervals = false) {
-  const { generationIntervals, ...publicBucket } = bucket;
+  const {
+    generationIntervals,
+    requestIntervals,
+    cachedTokens,
+    cacheTrackedInputTokens,
+    untrackedRequestMs,
+    settledRequestMs,
+    ...baseBucket
+  } = bucket;
   const activeGenerationMs =
     bucket.untrackedGenerationMs +
     bucket.settledGenerationMs +
     generationIntervals.reduce((sum, [start, end]) => sum + end - start, 0);
+  const activeRequestMs =
+    untrackedRequestMs + settledRequestMs + requestIntervals.reduce((sum, [start, end]) => sum + end - start, 0);
   const durationSeconds = bucket.durationMs / 1000;
   const recentDecodeRate = bucket.recentDecodeRates.length
     ? bucket.recentDecodeRates.reduce((sum, rate) => sum + rate, 0) / bucket.recentDecodeRates.length
     : null;
+  if (includeIntervals === true) {
+    // Keep persisted daily rollups compact: omit derived totals and empty new fields.
+    const hasTrackedRequests = settledRequestMs > 0 || requestIntervals.length > 0;
+    return {
+      ...baseBucket,
+      generationIntervals,
+      ...(cachedTokens > 0 ? { cachedTokens } : {}),
+      ...(cacheTrackedInputTokens > 0 ? { cacheTrackedInputTokens } : {}),
+      ...(hasTrackedRequests ? { untrackedRequestMs, settledRequestMs, requestIntervals } : {}),
+      activeGenerationMs,
+      activeDecodeTokensPerSecond:
+        activeGenerationMs > 0 ? Number((bucket.decodeTokens / (activeGenerationMs / 1000)).toFixed(2)) : null,
+      activeDecodeRateEstimated: bucket.untrackedGenerationMs > 0 || bucket.estimatedDecodeSamples > 0,
+      avgDurationMs: bucket.requests ? Number((bucket.durationMs / bucket.requests).toFixed(2)) : 0,
+      avgFirstContentMs: bucket.firstContentCount
+        ? Number((bucket.firstContentMs / bucket.firstContentCount).toFixed(2))
+        : null,
+      outputTokensPerSecond: durationSeconds > 0 ? Number((bucket.outputTokens / durationSeconds).toFixed(2)) : 0,
+      decodeTokensPerSecond: recentDecodeRate == null ? null : Number(recentDecodeRate.toFixed(2))
+    };
+  }
+  const cacheHitRate = cacheTrackedInputTokens > 0 ? Number((cachedTokens / cacheTrackedInputTokens).toFixed(4)) : null;
   return {
-    ...publicBucket,
-    ...(includeIntervals === true ? { generationIntervals } : {}),
+    ...baseBucket,
+    cachedTokens,
+    cacheTrackedInputTokens,
+    untrackedRequestMs,
+    settledRequestMs,
     activeGenerationMs,
+    activeRequestMs,
     activeDecodeTokensPerSecond:
       activeGenerationMs > 0 ? Number((bucket.decodeTokens / (activeGenerationMs / 1000)).toFixed(2)) : null,
     activeDecodeRateEstimated: bucket.untrackedGenerationMs > 0 || bucket.estimatedDecodeSamples > 0,
+    activeTotalTokensPerSecond:
+      activeRequestMs > 0 && bucket.totalTokens > 0
+        ? Number((bucket.totalTokens / (activeRequestMs / 1000)).toFixed(2))
+        : null,
+    activeTotalRateEstimated: untrackedRequestMs > 0 || bucket.estimatedDecodeSamples > 0,
+    cacheHitRate,
+    cacheHitPercent: cacheHitRate == null ? null : Number((cacheHitRate * 100).toFixed(1)),
     avgDurationMs: bucket.requests ? Number((bucket.durationMs / bucket.requests).toFixed(2)) : 0,
     avgFirstContentMs: bucket.firstContentCount
       ? Number((bucket.firstContentMs / bucket.firstContentCount).toFixed(2))
       : null,
     outputTokensPerSecond: durationSeconds > 0 ? Number((bucket.outputTokens / durationSeconds).toFixed(2)) : 0,
+    totalTokensPerSecond: durationSeconds > 0 ? Number((bucket.totalTokens / durationSeconds).toFixed(2)) : 0,
     decodeTokensPerSecond: recentDecodeRate == null ? null : Number(recentDecodeRate.toFixed(2))
   };
 }
@@ -3237,6 +3363,7 @@ export function createLloomServer(
         firstContentMs: entry.firstContentMs,
         stream: entry.stream === true,
         inputTokens: entry.usage?.input_tokens ?? 0,
+        cachedTokens: metricCachedTokens(entry) ?? undefined,
         outputTokens: metricOutputTokens(entry),
         totalTokens: entry.usage?.total_tokens ?? (entry.usage?.input_tokens ?? 0) + metricOutputTokens(entry),
         error: entry.ok === false ? (entry.error ?? entry.status) : undefined

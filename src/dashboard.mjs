@@ -415,7 +415,7 @@ const DASHBOARD_HTML = String.raw`<!doctype html>
         <div class="topology-hud-right">
           <button id="topology-view-mode" class="topology-model-filter" type="button" aria-pressed="false" title="Columnar view: fixed local and external model racks with no force layout">VIEW: COLUMNS</button>
           <button id="topology-model-filter" class="topology-model-filter" type="button" aria-pressed="false" title="Show all configured models, including inactive cold models">ALL MODELS</button>
-          <div class="topology-metrics"><select id="metrics-period" class="metrics-period" aria-label="Metrics period"><option value="today">TODAY</option><option value="7d">7 DAYS</option><option value="30d">30 DAYS</option><option value="all" selected>ALL TIME</option></select><div class="fabric-totals"><div class="fabric-total"><strong id="fabric-in">0</strong><span>tokens in</span></div><div class="fabric-total"><strong id="fabric-out">0</strong><span>tokens out</span></div><div class="fabric-total"><strong id="fabric-rate">—</strong><span id="fabric-rate-label">tok/s</span></div><div class="fabric-total"><strong id="fabric-active">0</strong><span>active</span></div></div></div>
+          <div class="topology-metrics"><select id="metrics-period" class="metrics-period" aria-label="Metrics period"><option value="today">TODAY</option><option value="7d">7 DAYS</option><option value="30d">30 DAYS</option><option value="all" selected>ALL TIME</option></select><div class="fabric-totals"><div class="fabric-total"><strong id="fabric-in">0</strong><span>tokens in</span></div><div class="fabric-total"><strong id="fabric-cache">—</strong><span>cache hit</span></div><div class="fabric-total"><strong id="fabric-out">0</strong><span>tokens out</span></div><div class="fabric-total"><strong id="fabric-rate">—</strong><span id="fabric-rate-label">tok/s</span></div><div class="fabric-total"><strong id="fabric-total-rate">—</strong><span>total tok/s</span></div><div class="fabric-total"><strong id="fabric-active">0</strong><span>active</span></div></div></div>
         </div>
       </div>
       <canvas id="topology-canvas" class="topology-canvas" tabindex="0" aria-label="Animated connections flowing through LLooM to configured models. Click to enable pan and wheel zoom; press Escape to release."></canvas>
@@ -949,7 +949,10 @@ const DASHBOARD_HTML = String.raw`<!doctype html>
         ["Concurrency", observedRuntime ? Number(observedRuntime.activeRequests || 0) + " / " + Number(observedRuntime.maxConcurrency || 1) : "managed upstream"],
         ["Queue", observedRuntime ? Number(observedRuntime.queuedRequests || 0) + Number(observedRuntime.admissionQueuedRequests || 0) : "—"],
         ["Input", formatCompact(topologyModel.inputTokens || 0) + " tokens"],
+        ["Cache hit", topologyModel.cacheHitRate == null ? "—" : (Number(topologyModel.cacheHitRate) * 100).toFixed(1) + "% (" + formatCompact(Math.round(topologyModel.cachedTokens || 0)) + ")"],
         ["Output", formatCompact(topologyModel.outputTokens || 0) + " tokens"],
+        ["Active total throughput", topologyModel.activeTotalRate == null ? "—" : (Number(topologyModel.activeTotalRate) >= 1000 ? formatCompact(Math.round(Number(topologyModel.activeTotalRate))) : formatRate(topologyModel.activeTotalRate)) + " tok/s"],
+        ["Aggregate decode", topologyModel.activeDecodeRate == null ? "—" : formatRate(topologyModel.activeDecodeRate) + " tok/s"],
         ["Rolling average (10 requests)", topologyModel.averageRate == null ? "—" : formatRate(topologyModel.averageRate) + " tok/s"],
         ["Last activity", topologyModel.lastActiveAt ? new Date(topologyModel.lastActiveAt).toLocaleString() : "Never"],
         ["Port", observedRuntime?.port || "—"]
@@ -2244,6 +2247,11 @@ const DASHBOARD_HTML = String.raw`<!doctype html>
         active: new Map(active.map(item => [item.id, { outputChars: item.outputChars || 0, requestBytes: item.requestBytes || 0 }]))
       };
       $("#fabric-in").textContent = formatCompact(Math.round(Number(totals.inputTokens || 0)));
+      const cacheHitRate = totals.cacheHitRate ?? null;
+      $("#fabric-cache").textContent = cacheHitRate == null ? "—" : (Number(cacheHitRate) * 100).toFixed(1) + "%";
+      $("#fabric-cache").title = cacheHitRate == null
+        ? "Prompt prefix cache hit rate in the selected period (awaiting cache-reporting responses)."
+        : formatCompact(Math.round(Number(totals.cachedTokens || 0))) + " cached / " + formatCompact(Math.round(Number(totals.cacheTrackedInputTokens || 0))) + " tracked input tokens.";
       $("#fabric-out").textContent = formatCompact(Math.round(Number(totals.outputTokens || 0)));
       const promptTokens = [...activeTraffic.values()].reduce((sum, item) => sum + item.promptTokens, 0)
         + [...completedPromptBursts.values()].reduce((sum, item) => sum + item.tokens, 0);
@@ -2260,6 +2268,13 @@ const DASHBOARD_HTML = String.raw`<!doctype html>
       $("#fabric-rate-label").textContent = "avg tok/s";
       $("#fabric-rate").title = "Output tokens per second of generation in the selected period; idle time excluded and concurrent streams combined."
         + (totals.activeDecodeRateEstimated ? " Includes estimated tokens or older history without overlap timing." : "");
+      const aggregateTotalRate = totals.activeTotalTokensPerSecond ?? null;
+      $("#fabric-total-rate").textContent = aggregateTotalRate == null
+        ? "—"
+        : (totals.activeTotalRateEstimated ? "~" : "")
+          + (Number(aggregateTotalRate) >= 1000 ? formatCompact(Math.round(Number(aggregateTotalRate))) : formatRate(aggregateTotalRate));
+      $("#fabric-total-rate").title = "Combined input + output tokens per second of active request wall time in the selected period; idle time excluded and concurrent requests merged."
+        + (totals.activeTotalRateEstimated ? " Includes estimated tokens or older history without overlap timing." : "");
       $("#fabric-active").textContent = formatNumber(active.length);
       state.topologySummary = {
         active: active.length,
@@ -2380,7 +2395,7 @@ const DASHBOARD_HTML = String.raw`<!doctype html>
           ...liveConnections.map(item => item.node).filter(Boolean),
           ...(liveConnections.length ? (runtimeState.members || []).map(member => member.node).filter(Boolean) : [])
         ])];
-        return { id: model.id, name: model.name || model.id, upstreamModel: model.upstreamModel, routeIds: model.routeIds || [], placement: isExternal ? "external" : "local", nodes, activeNodes, runtimeIds: [...runtimeIds, ...remoteRuntimeIds], runtimeStatus: runtimeState, inputTokens: Number(data.inputTokens || 0) + activeInput, inputEstimated, outputTokens: Number(data.outputTokens || 0) + activeOutput, liveRate, liveOutputRate, promptTokens: modelPromptTokens, promptPulseAt: modelPromptPulseAt, averageRate: data.decodeTokensPerSecond == null ? null : Number(data.decodeTokensPerSecond), state: stateLabel, actionWeight, lastActiveAt, agedOut };
+        return { id: model.id, name: model.name || model.id, upstreamModel: model.upstreamModel, routeIds: model.routeIds || [], placement: isExternal ? "external" : "local", nodes, activeNodes, runtimeIds: [...runtimeIds, ...remoteRuntimeIds], runtimeStatus: runtimeState, inputTokens: Number(data.inputTokens || 0) + activeInput, cachedTokens: Number(data.cachedTokens || 0), cacheTrackedInputTokens: Number(data.cacheTrackedInputTokens || 0), cacheHitRate: data.cacheHitRate == null ? null : Number(data.cacheHitRate), inputEstimated, outputTokens: Number(data.outputTokens || 0) + activeOutput, liveRate, liveOutputRate, promptTokens: modelPromptTokens, promptPulseAt: modelPromptPulseAt, averageRate: data.decodeTokensPerSecond == null ? null : Number(data.decodeTokensPerSecond), activeDecodeRate: data.activeDecodeTokensPerSecond == null ? null : Number(data.activeDecodeTokensPerSecond), activeTotalRate: data.activeTotalTokensPerSecond == null ? null : Number(data.activeTotalTokensPerSecond), state: stateLabel, actionWeight, lastActiveAt, agedOut };
       });
       state.topologyCatalogModels = topologyModels;
       applyTopologyModelFilter();

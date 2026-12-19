@@ -31,6 +31,7 @@ const ANTHROPIC_SUCCESS_STOP_REASONS = new Set([
 export function createAnthropicStreamTranslator(requestedModel, { messageId = `msg_${Date.now()}` } = {}) {
   const events = [];
   let usage = { input_tokens: 0, output_tokens: 0 };
+  let sawCacheUsage = false;
   // No terminal status has been observed yet. Defaulting to `end_turn` would
   // present an EOF without a finish_reason as a successful Anthropic message.
   let stopReason = null;
@@ -168,6 +169,14 @@ export function createAnthropicStreamTranslator(requestedModel, { messageId = `m
     const before = events.length;
     if (openAIStreamChunkHasContent(chunk)) firstContent = true;
     if (chunk.usage) {
+      if (
+        chunk.usage.prompt_tokens_details?.cached_tokens != null ||
+        chunk.usage.input_tokens_details?.cached_tokens != null ||
+        chunk.usage.cache_read_input_tokens != null ||
+        chunk.usage.cached_tokens != null
+      ) {
+        sawCacheUsage = true;
+      }
       usage = { ...usage, ...anthropicUsageFromOpenAI(chunk.usage) };
     }
     const choice = chunk.choices?.[0];
@@ -245,10 +254,12 @@ export function createAnthropicStreamTranslator(requestedModel, { messageId = `m
       return firstContent;
     },
     get usage() {
+      const cachedTokens = Number(usage.cache_read_input_tokens ?? 0);
       return {
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
-        total_tokens: usage.input_tokens + usage.output_tokens
+        total_tokens: usage.input_tokens + usage.output_tokens,
+        ...(sawCacheUsage && Number.isFinite(cachedTokens) ? { cached_tokens: Math.max(0, cachedTokens) } : {})
       };
     }
   };

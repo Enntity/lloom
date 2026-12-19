@@ -30,6 +30,7 @@ export function createResponsesStreamTranslator(
   let fullReasoning = '';
   let fullReasoningSummary = '';
   let usage = responseUsageFromOpenAI();
+  let sawCacheUsage = false;
   // No terminal signal has been observed yet. Assuming `stop` here would let an
   // EOF without a finish_reason look like a successful completion.
   let stopReason = null;
@@ -195,7 +196,17 @@ export function createResponsesStreamTranslator(
   function handleChunk(chunk) {
     const before = events.length;
     if (openAIStreamChunkHasContent(chunk)) firstContent = true;
-    if (chunk.usage) usage = responseUsageFromOpenAI(chunk.usage);
+    if (chunk.usage) {
+      if (
+        chunk.usage.prompt_tokens_details?.cached_tokens != null ||
+        chunk.usage.input_tokens_details?.cached_tokens != null ||
+        chunk.usage.cache_read_input_tokens != null ||
+        chunk.usage.cached_tokens != null
+      ) {
+        sawCacheUsage = true;
+      }
+      usage = responseUsageFromOpenAI(chunk.usage);
+    }
     const choice = chunk.choices?.[0];
     if (choice?.finish_reason) {
       stopReason = choice.finish_reason;
@@ -387,10 +398,12 @@ export function createResponsesStreamTranslator(
       return firstContent;
     },
     get usage() {
+      const cachedTokens = Number(usage.input_tokens_details?.cached_tokens ?? 0);
       return {
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
-        total_tokens: usage.total_tokens
+        total_tokens: usage.total_tokens,
+        ...(sawCacheUsage && Number.isFinite(cachedTokens) ? { cached_tokens: Math.max(0, cachedTokens) } : {})
       };
     },
     get fullText() {

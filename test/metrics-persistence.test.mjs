@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { metricUsageFromOpenAI } from '../src/protocol/text.mjs';
 import { createMetricsPersistence, createMetricsStore } from '../src/server.mjs';
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'lloom-metrics-'));
@@ -143,6 +144,94 @@ try {
   assert.equal(rollingSnapshot.rolling.short.requests, 2);
   assert.equal(rollingSnapshot.rolling.short.errors, 1);
   assert.equal(rollingSnapshot.rolling.minute.errors, 1);
+
+  // Prefix-cache hit rate and active total tok/s (merged across overlapping requests).
+  assert.deepEqual(
+    metricUsageFromOpenAI({
+      prompt_tokens: 1000,
+      completion_tokens: 50,
+      prompt_tokens_details: { cached_tokens: 750 }
+    }),
+    { input_tokens: 1000, output_tokens: 50, total_tokens: 1050, cached_tokens: 750 }
+  );
+  assert.equal(metricUsageFromOpenAI({ prompt_tokens: 100, completion_tokens: 10 }).cached_tokens, undefined);
+  assert.equal(
+    metricUsageFromOpenAI({ input_tokens: 500, output_tokens: 20, cache_read_input_tokens: 400 }).cached_tokens,
+    400
+  );
+
+  const cacheClockReal = Date;
+  let cacheClock = cacheClockReal.parse('2026-12-19T17:00:00Z');
+  globalThis.Date = class extends cacheClockReal {
+    constructor(...args) {
+      super(...(args.length ? args : [cacheClock]));
+    }
+    static now() {
+      return cacheClock;
+    }
+  };
+  try {
+    // Legacy history with untracked input tokens must not dilute tracked cacheHitRate.
+    const cacheStore = createMetricsStore({
+      initialSnapshot: {
+        totals: { requests: 100, durationMs: 10_000, inputTokens: 500_000, outputTokens: 10_000, totalTokens: 510_000 }
+      }
+    });
+    assert.equal(cacheStore.snapshot().totals.cacheHitRate, null);
+    assert.equal(cacheStore.snapshot().totals.activeTotalRateEstimated, true);
+
+    const fresh = createMetricsStore();
+    fresh.record({
+      model: 'sparkseek',
+      route: '/v1/chat/completions',
+      ok: true,
+      stream: true,
+      durationMs: 2000,
+      firstContentMs: 500,
+      lastContentMs: 2000,
+      usage: { input_tokens: 10_000, output_tokens: 100, total_tokens: 10_100, cached_tokens: 8000 }
+    });
+    // Overlapping second request finishes at the same timestamp -> union active wall time is still 2.0s.
+    fresh.record({
+      model: 'sparkseek',
+      route: '/v1/chat/completions',
+      ok: true,
+      stream: true,
+      durationMs: 1000,
+      firstContentMs: 200,
+      lastContentMs: 1000,
+      usage: { input_tokens: 10_000, output_tokens: 100, total_tokens: 10_100, cached_tokens: 6000 }
+    });
+    // Non-cache-reporting request does not dilute cacheTrackedInputTokens.
+    fresh.record({
+      model: 'external',
+      route: '/v1/chat/completions',
+      ok: true,
+      stream: false,
+      durationMs: 1000,
+      usage: { input_tokens: 5000, output_tokens: 50, total_tokens: 5050 }
+    });
+    const snap = fresh.snapshot();
+    assert.equal(snap.totals.cachedTokens, 14_000);
+    assert.equal(snap.totals.cacheTrackedInputTokens, 20_000);
+    assert.equal(snap.totals.cacheHitRate, 0.7);
+    assert.equal(snap.totals.cacheHitPercent, 70);
+    assert.equal(snap.totals.activeTotalTokensPerSecond, 12_625);
+    assert.equal(snap.totals.activeTotalRateEstimated, false);
+    assert.equal(snap.totals.requestIntervals, undefined);
+    assert.equal(snap.rolling.minute.cacheHitPercent, 70);
+    const sparkModel = snap.models.find((m) => m.id === 'sparkseek');
+    assert.equal(sparkModel.cacheHitPercent, 70);
+    assert.equal(sparkModel.activeTotalTokensPerSecond, 10_100);
+
+    // Persisted snapshot restores cache hit and active total tok/s identically.
+    const roundTrip = createMetricsStore({ initialSnapshot: fresh.persistenceSnapshot() });
+    assert.equal(roundTrip.snapshot().totals.cacheHitPercent, 70);
+    assert.equal(roundTrip.snapshot().totals.activeTotalTokensPerSecond, 12_625);
+    assert.equal(roundTrip.snapshot({ period: 'today' }).totals.cacheHitPercent, 70);
+  } finally {
+    globalThis.Date = cacheClockReal;
+  }
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

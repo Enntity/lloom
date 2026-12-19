@@ -749,12 +749,20 @@ for (const [period, rate] of [
 ]) {
   hudContext.state.metrics = {
     period,
-    totals: { activeDecodeTokensPerSecond: rate },
+    totals: {
+      activeDecodeTokensPerSecond: rate,
+      activeTotalTokensPerSecond: rate == null ? null : rate * 100,
+      cacheHitRate: rate == null ? null : 0.724,
+      cachedTokens: rate == null ? 0 : 7240,
+      cacheTrackedInputTokens: rate == null ? 0 : 10000
+    },
     active: [{ id: 'buffered', stream: false, responseBytes: 0 }]
   };
   hudContext.renderActivity();
   assert.equal(hudElements.get('#fabric-rate').textContent, rate == null ? '—' : String(rate));
   assert.equal(hudElements.get('#fabric-rate-label').textContent, 'avg tok/s');
+  assert.equal(hudElements.get('#fabric-cache').textContent, rate == null ? '—' : '72.4%');
+  assert.equal(hudElements.get('#fabric-total-rate').textContent, rate == null ? '—' : String(rate * 100));
 }
 
 // Concurrent streaming output is summed even while another request is buffered.
