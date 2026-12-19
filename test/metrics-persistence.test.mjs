@@ -229,6 +229,20 @@ try {
     assert.equal(roundTrip.snapshot().totals.cacheHitPercent, 70);
     assert.equal(roundTrip.snapshot().totals.activeTotalTokensPerSecond, 12_625);
     assert.equal(roundTrip.snapshot({ period: 'today' }).totals.cacheHitPercent, 70);
+
+    // Single-packet 0ms SSE burst must not spike the 10-request rolling decodeTokensPerSecond.
+    const baselineRate = roundTrip.snapshot().models.find((m) => m.id === 'sparkseek').decodeTokensPerSecond;
+    roundTrip.record({
+      model: 'sparkseek',
+      route: '/v1/chat/completions',
+      ok: true,
+      stream: true,
+      durationMs: 100,
+      firstContentMs: 100,
+      lastContentMs: 100,
+      usage: { input_tokens: 1000, output_tokens: 80, total_tokens: 1080, cached_tokens: 900 }
+    });
+    assert.equal(roundTrip.snapshot().models.find((m) => m.id === 'sparkseek').decodeTokensPerSecond, baselineRate);
   } finally {
     globalThis.Date = cacheClockReal;
   }

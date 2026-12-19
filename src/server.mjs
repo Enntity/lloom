@@ -1444,7 +1444,8 @@ export function createMetricsStore({ maxRecent = 200, initialSnapshot = null } =
           : Math.max(bucket.maxFirstContentMs, entry.firstContentMs);
       const outputTokens = metricOutputTokens(entry);
       if (entry.stream && outputTokens > 1 && entry.lastContentMs != null) {
-        const decodeDurationMs = Math.max(1, entry.lastContentMs - entry.firstContentMs);
+        const rawDecodeSpanMs = entry.lastContentMs - entry.firstContentMs;
+        const decodeDurationMs = Math.max(1, rawDecodeSpanMs);
         const decodeRate = (outputTokens - 1) / (decodeDurationMs / 1000);
         bucket.decodeTokens += outputTokens - 1;
         bucket.generationDurationMs += decodeDurationMs;
@@ -1456,8 +1457,11 @@ export function createMetricsStore({ maxRecent = 200, initialSnapshot = null } =
         ]);
         settleGenerationIntervals(bucket, Date.parse(entry.at) - GENERATION_INTERVAL_HORIZON_MS);
         bucket.decodeSamples += 1;
-        bucket.recentDecodeRates.push(decodeRate);
-        if (bucket.recentDecodeRates.length > 10) bucket.recentDecodeRates.shift();
+        // Skip single-packet sub-25ms SSE flushes so they do not spike the 10-request rolling average.
+        if (rawDecodeSpanMs >= 25 && outputTokens >= 4) {
+          bucket.recentDecodeRates.push(decodeRate);
+          if (bucket.recentDecodeRates.length > 10) bucket.recentDecodeRates.shift();
+        }
         if (entry.usage?.output_tokens == null) bucket.estimatedDecodeSamples += 1;
       }
     }
