@@ -2,8 +2,8 @@
 // Token hashing/equality adapted from enntity-messenger/src/auth.js (08a788e).
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdirSync, chmodSync, rmSync } from 'node:fs';
-import { dirname, isAbsolute } from 'node:path';
+import { mkdirSync, chmodSync, rmSync, rmdirSync, lstatSync } from 'node:fs';
+import { dirname, isAbsolute, join } from 'node:path';
 import http from 'node:http';
 
 export const id = () => randomUUID();
@@ -23,6 +23,8 @@ export function fail(code, message, status = 409) {
 export function requireThat(condition, code, message, status = 409) {
   if (!condition) fail(code, message, status);
 }
+// What a worker's reply carries besides its answer, on success and failure alike.
+export const notices = from => Object.fromEntries(['inboxPending','deliveryProblems','holdsEnding'].filter(k => from?.[k]).map(k => [k, from[k]]));
 export function text(value, name, max = 2000) {
   requireThat(typeof value === 'string' && value.length > 0 && value.length <= max,
     'INVALID_INPUT', `${name} must be a nonempty string of at most ${max} characters`, 400);
@@ -100,7 +102,7 @@ export function createHttp(handler) {
       if (!res.writableEnded) {
         res.statusCode = error.status || 500;
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ error: { code: error.code || 'INTERNAL_ERROR', message: error.code ? error.message : 'Internal error; no success acknowledged' }, ...(error.inboxPending?{inboxPending:error.inboxPending}:{}),...(error.deliveryProblems?{deliveryProblems:error.deliveryProblems}:{}) }));
+        res.end(JSON.stringify({ error: { code: error.code || 'INTERNAL_ERROR', message: error.code ? error.message : 'Internal error; no success acknowledged' }, ...notices(error) }));
       }
     }
   });
@@ -118,13 +120,23 @@ export function listen(server, port = 0) {
 // loopback port while the service is down, so a client must never prove itself to one.
 export async function listenLocal(server, directory) {
   if (process.platform === 'win32') return null;
-  const path = directory + '/accord.sock';
-  requireThat(Buffer.byteLength(path) < 104, 'DATA_PATH', 'Data directory path is too long for a local socket', 400);
-  chmodSync(directory, 0o700); rmSync(path, { force: true });
+  chmodSync(directory, 0o700);
+  let path = join(directory, 'accord.sock'), fallback = null;
+  if (Buffer.byteLength(path) >= 104) {
+    // A long data path still gets a local socket, moved to a private short directory.
+    fallback = join('/tmp', 'accord-' + hash(directory).slice(0, 16));
+    mkdirSync(fallback, { mode: 0o700, recursive: true });
+    const stat = lstatSync(fallback);
+    requireThat(stat.isDirectory() && !stat.isSymbolicLink() && stat.uid === process.getuid(), 'DATA_PATH', 'Unsafe fallback socket directory', 400);
+    chmodSync(fallback, 0o700);
+    path = join(fallback, 'accord.sock');
+    requireThat(Buffer.byteLength(path) < 104, 'DATA_PATH', 'Data directory path is too long for a local socket', 400);
+  }
+  rmSync(path, { force: true });
   const local = http.createServer((req, res) => server.emit('request', req, res));
   await new Promise((resolve, reject) => { local.once('error', reject); local.listen(path, resolve); });
   chmodSync(path, 0o600);
-  return { url: `unix:${path}`, close() { local.closeAllConnections(); local.close(); rmSync(path, { force: true }); } };
+  return { url: `unix:${path}`, close() { local.closeAllConnections(); local.close(); rmSync(path, { force: true }); if (fallback) { try { rmdirSync(fallback); } catch {} } } };
 }
 function overSocket(url, credential, path, body, timeout) {
   const payload = body === undefined ? undefined : JSON.stringify(body);
@@ -145,7 +157,7 @@ export async function request(url, credential, path, body, timeout = 2000) {
     signal: AbortSignal.timeout(timeout), redirect: 'error'
   });
   const result = await response.json();
-  if (!response.ok) throw Object.assign(new Error(result.error?.message || 'Request failed'), { code: result.error?.code, status: response.status, ...(result.inboxPending?{inboxPending:result.inboxPending}:{}),...(result.deliveryProblems?{deliveryProblems:result.deliveryProblems}:{}) });
+  if (!response.ok) throw Object.assign(new Error(result.error?.message || 'Request failed'), { code: result.error?.code, status: response.status, ...notices(result) });
   return result;
 }
 
@@ -157,3 +169,5 @@ export function loopbackUrl(value) {
     'BAD_ENDPOINT', 'Use a loopback HTTP origin; remote hosts require an authenticated SSH tunnel', 400);
   return url.origin;
 }
+// Agents whose harness runs Accord's hooks with the exact native conversation ID.
+export const hookSources=['codex','claude','antigravity'];

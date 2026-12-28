@@ -100,24 +100,26 @@ continue work that needs no shared resource.
       else add(path,old.slice(0,at)+block+old.slice(at+lines.slice(0,rows(from).length).join('\n').length+1),{merge:true});
     }else add(path,old+(old.endsWith('\n')?'':'\n')+'\n'+block,{merge:true});
   }
-  for(const [source,path] of [['claude',join(home,'.claude','settings.json')],['codex',join(home,'.codex','hooks.json')]]){
-    if(!clients.includes(source))continue;safePath(path);
-    const config=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{};
+  const hookCommands=source=>{
     const helper=fileURLToPath(new URL('./context-hook.mjs',import.meta.url));
     const arguments_=`--accord-context-hook --source ${source} --profile ${quote(profilePath)}`,full=`${quote(process.execPath)} ${quote(helper)} ${arguments_}`;
     const shell=mode=>`/bin/sh ${quote(fileURLToPath(new URL('./hook.sh',import.meta.url)))} ${mode} ${arguments_} --data ${quote(data)} --node ${quote(process.execPath)}`;
     const node=mode=>`${quote(process.execPath)} ${quote(fileURLToPath(new URL('./wait-hook.mjs',import.meta.url)))} ${mode} ${arguments_} --data ${quote(data)}`;
     // Windows has no POSIX shell entry, so its boundaries and waiters all start Node.
     const windows=process.platform==='win32',wait=windows?node:shell;
-    const commands={full,...(windows?{}:{fast:shell('fast')}),...(source==='claude'?{wake:wait('wake')}:{hold:wait('hold')})};
-    add(path,JSON.stringify(mergeContextHooks(config,commands,{source}),null,2)+'\n',{merge:true});
+    return {full,...(windows?{}:{fast:shell('fast')}),...(source==='claude'?{wake:wait('wake')}:{hold:wait('hold')})};
+  };
+  for(const [source,path] of [['claude',join(home,'.claude','settings.json')],['codex',join(home,'.codex','hooks.json')]]){
+    if(!clients.includes(source))continue;safePath(path);
+    const config=existsSync(path)?JSON.parse(readFileSync(path,'utf8')):{};
+    add(path,JSON.stringify(mergeContextHooks(config,hookCommands(source),{source}),null,2)+'\n',{merge:true});
   }
   // One agent's unreadable config must not stop the others. Its files stay as they were.
-  for(const client of clients.filter(c=>agentClients[c]))for(const {path,merge,instructions:rules,skill:skillPath} of agentClients[client].setups(home,registration,process.env)){
+  for(const client of clients.filter(c=>agentClients[c]))for(const {path,merge,instructions:rules,skill:skillPath} of agentClients[client].setups(home,registration,process.env,hookCommands)){
     const mark=plan.length;
     try{
       safePath(path);add(path,merge(existsSync(path)?readFileSync(path,'utf8'):null),{merge:true});
-      instructions(rules);if(skillPath)add(skillPath,skill,{customBackup:true});
+      if(rules)instructions(rules);if(skillPath)add(skillPath,skill,{customBackup:true});
     }catch(e){plan.length=mark;plan.push({client,action:'skipped',reason:e.message});}
   }
   let devin;

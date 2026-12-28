@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Agents set up through their own files. Each gets the MCP server, startup instructions
-// and, where it can't already see ~/.agents/skills, the skill. Hooks stay Claude and Codex
-// only: a wake needs an interface these agents don't share.
+// and, where it can't already see ~/.agents/skills, the skill. Of these only Antigravity runs
+// hooks that can carry a message to the model; the installer sets up Claude's and Codex's.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { requireThat } from './common.mjs';
@@ -91,6 +91,14 @@ export const agentClients={
     const roots=zcodeRoots(home).filter(root=>existsSync(root));
     return (roots.length?roots:[zcodeRoots(home)[0]]).map(root=>({path:join(root,'cli','config.json'),instructions:join(root,'AGENTS.md'),
       merge:json('ZCode',['mcp','servers'],registration,r=>({type:'stdio',...r,enabled:true,timeoutMs:30000}))}));
+  }},
+  // One plugin of Accord's own, shared by the app and `agy`: their other settings stay untouched.
+  antigravity:{installed:home=>[join(home,'.gemini','config')],setups(home,registration,env,hooks){
+    const root=join(home,'.gemini','config','plugins','accord'),{full,fast=full,hold}=hooks('antigravity');
+    const whole=content=>()=>JSON.stringify(content,null,2)+'\n',entry=(command,timeout)=>[{type:'command',command,timeout}];
+    return [{path:join(root,'plugin.json'),merge:whole({name:'accord',homepage:'https://github.com/Enntity/accord'})},
+      {path:join(root,'hooks.json'),merge:whole({accord:{PreInvocation:entry(fast,2),Stop:entry(hold,600)}})},
+      {path:join(root,'mcp_config.json'),merge:json('Antigravity',['mcpServers'],registration,r=>r),instructions:join(root,'rules','AGENTS.md'),skill:join(root,'skills','accord','SKILL.md')}];
   }},
   dsh:{installed:(home,env)=>[dshHome(home,env)],setups(home,registration,env){
     const root=dshHome(home,env);

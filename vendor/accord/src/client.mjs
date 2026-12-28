@@ -5,13 +5,13 @@ import { defaultWindowMs, windowCapability, windowDuration } from './reservation
 
 export class AccordClient {
   constructor(url, credential) { this.url = loopbackUrl(url); this.credential = credential; }
-  static async enroll(url, enrollment, {label, harness = 'cli', ttlMs, key = randomUUID(), authority} = {}) {
+  static async enroll(url, enrollment, {label, harness = 'cli', client, ttlMs, key = randomUUID(), authority} = {}) {
     requireThat(authority, 'AUTHORITY_REQUIRED', 'Pin the expected host authority before enrollment');
     const descriptor = await request(url, '', '/.well-known/accord');
     requireThat(descriptor.authority === authority, 'AUTHORITY_MISMATCH', 'Host identity changed; enrollment refused');
-    const result = await request(url, enrollment, '/v1/sessions', {key, label, harness, authority, ...(ttlMs!==undefined ? {ttlMs} : {})});
+    const result = await request(url, enrollment, '/v1/sessions', {key, label, harness, authority, ...(client!==undefined ? {client} : {}), ...(ttlMs!==undefined ? {ttlMs} : {})});
     requireThat(result.authority === authority, 'AUTHORITY_MISMATCH', 'Enrollment returned a different authority');
-    const client = new AccordClient(url, result.credential); client.session = result; return client;
+    const session = new AccordClient(url, result.credential); session.session = result; return session;
   }
   registerResource(manifest,key=randomUUID()){return request(this.url,this.credential,'/v1/resources',{key,manifest});}
   adoptWorkloads(body){return request(this.url,this.credential,'/v1/workloads/adopt',body,30000);}
@@ -39,15 +39,22 @@ export class AccordClient {
     }
   }
   me() { return request(this.url, this.credential, '/v1/me'); }
-  collaborate(operation,args={},host,timeout=operation.startsWith('workload-')?30000:4000) { return request(this.url,this.credential,'/v1/collaboration',{operation,args,...(host?{host}:{})},timeout); }
+  collaborate(operation,args={},host,timeout=/^(workload|messenger)-/.test(operation)?30000:4000) { return request(this.url,this.credential,'/v1/collaboration',{operation,args,...(host?{host}:{})},timeout); }
   announce({key=randomUUID(),...args}) {return this.collaborate('announce',{...args,key});}
-  find(query='',{detail=false}={}){return this.collaborate('find',{query,...(detail?{detail:true}:{})});}
+  find(query='',{detail=false,local=false}={}){return this.collaborate('find',{query,...(detail?{detail:true}:{}),...(local?{local:true}:{})});}
   send(to,text,{key=randomUUID(),kind='message',delivery='inbox'}={}){return this.collaborate('send',{to,text,key,kind,delivery});}
   inbox(){return this.collaborate('inbox');}
   read(deliveryId){return this.collaborate('read',{deliveryId});}
   sent(id){return this.collaborate('sent',{id});}
   async requireWindows(host) {
-    const catalog = await this.collaborate('resources', {}, host);
+    let catalog;
+    try{catalog=await this.collaborate('capabilities',{},host);}
+    catch(error){
+      // Older hosts only advertise through their catalog. Never turn a transport
+      // or authentication failure into permission to mutate an unknown host.
+      if(!['UNKNOWN_OPERATION','FORBIDDEN'].includes(error.code))throw error;
+      catalog=await this.collaborate('resources',{},host);
+    }
     requireThat(catalog.capabilities?.includes(windowCapability), 'WINDOW_UNSUPPORTED',
       'The owning Accord host must be upgraded for reservation windows; no reservation was changed');
   }
@@ -66,16 +73,16 @@ export class AccordClient {
   }
   reservation(id,host){return this.collaborate('reservation',{id},host);}
   release(id,{host,key=randomUUID()}={}){return this.collaborate('release',{id,key},host);}
-  async waitInbox(waitMs=20000){
+  async waitInbox(waitMs=20000,paging={}){
     requireThat(Number.isInteger(waitMs)&&waitMs>=0&&waitMs<=3600000,'INVALID_INPUT','waitMs must be 0..3600000');
     // Fetch gives up on a response with no headers after five minutes, so long waits are segments.
     for(const until=performance.now()+waitMs;;){
       const left=Math.max(0,Math.round(until-performance.now())),segment=Math.min(left,240000);
-      const inbox=await this.collaborate('inbox',{waitMs:segment},undefined,segment+4000);
+      const inbox=await this.collaborate('inbox',{waitMs:segment,...paging},undefined,segment+4000);
       if(inbox.messages.length||left<=segment)return inbox;
     }
   }
-  board(after = 0) { return request(this.url, this.credential, `/v1/board?after=${after}`); }
+  board(after = 0,options={}) { return request(this.url,this.credential,'/v1/board?'+new URLSearchParams({after,...options})); }
   submit(input, key = randomUUID()) { return request(this.url, this.credential, '/v1/tasks', { ...input, key }); }
   claim({ taskId, resource, leaseMs = 10000, key = randomUUID() } = {}) {
     return request(this.url, this.credential, '/v1/claim', { ...(taskId ? { taskId } : {}), ...(resource?{resource}:{}), leaseMs, key });

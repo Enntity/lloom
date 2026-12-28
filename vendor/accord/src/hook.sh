@@ -8,7 +8,9 @@ shift 9
 node=$1
 # One read: head buffers past its count, which would lose bytes the Node path needs.
 prefix=$(dd bs=4096 count=1 2>/dev/null)
-id=${prefix#*'"session_id":"'}
+# What each harness calls its conversation, and its word for "do not stop yet".
+case $source in antigravity) field=conversationId verdict=continue ;; *) field=session_id verdict=block ;; esac
+id=${prefix#*"\"$field\":\""}
 if [ "$id" = "$prefix" ]; then id=; else id=${id%%\"*}; fi
 case $id in *[!a-zA-Z0-9._:-]*) id= ;; esac
 
@@ -18,9 +20,12 @@ full() {
 # The token travels on curl's standard input, never its argument list, and -q keeps it
 # away from ~/.curlrc. Only the service's own socket gets it: a TCP port could be anyone's.
 poll() {
-  [ -S "$data/accord.sock" ] || return 1
+  # A data dir too long for a socket binds it under /tmp instead; endpoints.json records where.
+  sock=$(sed -n 's/.*"local" *: *"unix:\([^"]*\)".*/\1/p' "$data/endpoints.json" 2>/dev/null)
+  [ -n "$sock" ] || sock="$data/accord.sock"
+  [ -S "$sock" ] || return 1
   printf 'header = "Authorization: Bearer %s"\n' "$(cat "$data/admin.token" 2>/dev/null)" |
-    curl -q -sS --unix-socket "$data/accord.sock" -K - --max-time 60 -H 'Content-Type: application/json' \
+    curl -q -sS --unix-socket "$sock" -K - --max-time 60 -H 'Content-Type: application/json' \
       -d "{\"operation\":\"context-wait\",\"args\":{\"source\":\"$source\",\"externalId\":\"$id\",\"waiter\":\"$$\",\"waitMs\":55000$1}}" \
       http://localhost:8787/v1/collaboration 2>/dev/null
 }
@@ -29,6 +34,8 @@ reminder='Accord: a new message is waiting. Call accord_inbox, handle it, then a
 
 case $mode in
 fast)
+  # Antigravity has one event for both boundaries; its first call of a turn ends a declared wait.
+  case $source$prefix in antigravity*'"invocationNum":0'*) full; exit ;; esac
   if [ -n "$id" ] && [ ! -e "$data/attention/$source-$id" ]; then printf '{}\n'; exit 0; fi
   full
   ;;
@@ -52,13 +59,17 @@ wake)
   done
   ;;
 hold)
-  # Codex has no background wake, so a turn that declared it is waiting stays open.
+  # Codex and Antigravity have no background wake, so a turn that declared it is waiting stays open.
+  # Antigravity also reports turns the user canceled or that failed: those end.
+  if [ "$source" = antigravity ]; then
+    case $prefix$(cat) in *'"terminationReason":"NO_TOOL_CALL"'*) ;; *) printf '{}\n'; exit 0 ;; esac
+  fi
   { [ -n "$id" ] && command -v curl >/dev/null 2>&1; } || { printf '{}\n'; exit 0; }
   end=$(($(date +%s) + 540))
   while [ "$(date +%s)" -lt "$end" ]; do
     if result=$(poll ',"onlyWaiting":true'); then
       case $result in
-      *'"wake":true'*) printf '{"decision":"block","reason":"%s"}\n' "$reminder"; exit 0 ;;
+      *'"wake":true'*) printf '{"decision":"%s","reason":"%s"}\n' "$verdict" "$reminder"; exit 0 ;;
       *'"wake":false'*) case $result in *'"superseded":true'*|*'"idle":true'*) break ;; esac ;;
       *) break ;;
       esac

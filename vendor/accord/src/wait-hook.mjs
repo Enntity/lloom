@@ -20,7 +20,8 @@ async function poll({source,data},id,extra={}) {
 }
 
 export async function waitHook({mode,source,data,input,parent=process.ppid}) {
-  const id=/^[a-zA-Z0-9._:-]+$/.test(input?.session_id??'')?input.session_id:'';
+  const antigravity=source==='antigravity',native=(antigravity?input?.conversationId:input?.session_id)??'';
+  const id=/^[a-zA-Z0-9._:-]+$/.test(native)&&!(antigravity&&input.terminationReason!=='NO_TOOL_CALL')?native:'';
   if(mode==='wake'){
     // Grok and ZCode can load Claude's hooks but would run this one in the foreground.
     if(!id||input.agent_id||input.sessionId||process.env.GROK_SESSION_ID)return {code:0};
@@ -35,7 +36,7 @@ export async function waitHook({mode,source,data,input,parent=process.ppid}) {
   const end=Date.now()+540000;
   while(id&&Date.now()<end){
     const result=await poll({source,data},id,{onlyWaiting:true});
-    if(result?.wake)return {code:0,out:{decision:'block',reason:reminder}};
+    if(result?.wake)return {code:0,out:{decision:antigravity?'continue':'block',reason:reminder}};
     if(!result||result.superseded||result.idle)break;
   }
   return {code:0,out:{}};
