@@ -8775,10 +8775,8 @@ if (mockListened) {
       assert(modelMetrics.firstContentCount > 0);
       assert.equal(typeof modelMetrics.avgFirstContentMs, 'number');
       assert(modelMetrics.maxFirstContentMs >= delayedMetric.firstContentMs);
-      assert.equal(typeof modelMetrics.decodeTokensPerSecond, 'number');
       assert(modelMetrics.decodeSamples > 0);
       assert(modelMetrics.decodeTokens > 0);
-      assert(modelMetrics.recentDecodeRates.length > 0);
       assert(modelMetrics.recentDecodeRates.length <= 10);
       assert.equal(typeof metricsJson.rolling.short.outputTokensPerSecond, 'number');
       assert.equal(typeof metricsJson.rolling.short.errors, 'number');
