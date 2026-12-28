@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
+import { querySchema } from './query-schema.mjs';
 import { messageAttentionSchema } from './message-attention.mjs';
 import { managerSchema } from './resource-managers.mjs';
 import { awarenessSchema } from './session-awareness.mjs';
 import { continuitySchema, persistentDeadline, upgradeSessionContinuity } from './session-continuity.mjs';
 import { discoveryCleanupSchema } from './discovery-cleanup.mjs';
-import { windowDuration } from './reservation-policy.mjs';
+import { messengerClaimsSchema } from './messenger-claims.mjs';
+import { windowDuration, windowGraceMs } from './reservation-policy.mjs';
 import { database, transaction, hash, id, requireThat, text, integer, monotonicWallClock } from './common.mjs';
+import { applyRetirement, enqueueLifecycle, orphanGraceDefaultMs, cooperativeAgeOutDefaultMs } from './lifecycle.mjs';
 
 const schema = `
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -59,11 +62,67 @@ export class Store {
       // NULL declares nothing, so the reservation default applies.
       "ALTER TABLE resource_bindings ADD COLUMN max_ownership_ms INTEGER;ALTER TABLE resource_bindings ADD COLUMN allow_indefinite INTEGER NOT NULL DEFAULT 0;",
       // Migration 16: a finite window is owned by the daemon, not a chat heartbeat.
-      "ALTER TABLE reservations ADD COLUMN duration_ms INTEGER;"]); this.now = now; this.leaderMs = leaderMs;
+      "ALTER TABLE reservations ADD COLUMN duration_ms INTEGER;",querySchema,
+      // A name another participant gives a session. The owner's own title is never overwritten.
+      "ALTER TABLE session_views ADD COLUMN given_title TEXT;ALTER TABLE session_views ADD COLUMN titled_by TEXT;ALTER TABLE session_views ADD COLUMN titled_at INTEGER;",
+      // Retired rows stay readable by id; lifecycle_since floors the automatic
+      // silence pass so the pre-upgrade backlog never retires before its first
+      // threshold elapses. The explicit sweep ignores it.
+      `ALTER TABLE sessions ADD COLUMN retired_at INTEGER;ALTER TABLE sessions ADD COLUMN retired_reason TEXT;ALTER TABLE sessions ADD COLUMN successor TEXT;
+      ALTER TABLE session_views ADD COLUMN retired_at INTEGER;ALTER TABLE session_views ADD COLUMN retired_reason TEXT;ALTER TABLE session_views ADD COLUMN successor TEXT;`,
+      // Orphaned reservations keep their grace deadline durably; registered_at
+      // floors cooperative age-out so existing resources never age out at upgrade.
+      `ALTER TABLE reservations ADD COLUMN orphaned_at INTEGER;ALTER TABLE reservations ADD COLUMN orphan_reason TEXT;ALTER TABLE reservations ADD COLUMN warned_deadline INTEGER;
+      ALTER TABLE resource_bindings ADD COLUMN orphan_grace_ms INTEGER;ALTER TABLE resource_bindings ADD COLUMN age_out_ms INTEGER;ALTER TABLE resource_bindings ADD COLUMN registered_at INTEGER;
+      UPDATE resource_bindings SET registered_at=cast(strftime('%s','now') AS INTEGER)*1000 WHERE registered_at IS NULL;
+      ALTER TABLE remote_routes ADD COLUMN retired_at INTEGER;ALTER TABLE remote_routes ADD COLUMN retired_reason TEXT;ALTER TABLE remote_routes ADD COLUMN successor TEXT;
+      CREATE TABLE lifecycle_outbox(id INTEGER PRIMARY KEY AUTOINCREMENT,authority TEXT NOT NULL,session_id TEXT NOT NULL,event TEXT NOT NULL,reason TEXT NOT NULL DEFAULT '',successor TEXT NOT NULL DEFAULT '',at INTEGER NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,last_attempt INTEGER);
+      CREATE UNIQUE INDEX lifecycle_outbox_dedupe ON lifecycle_outbox(authority,session_id,event,reason,at);`,
+      // Migration 21: durable scheduled messages. Event triggers watch the
+      // events log through schedule_cursor; pending_events coalesce into one
+      // firing per minute, and the outbox id hash(id:fired_count) keeps a
+      // crash-and-retry from double-sending.
+      `CREATE TABLE schedules(id TEXT PRIMARY KEY, owner TEXT NOT NULL, owner_label TEXT, target TEXT NOT NULL, text TEXT NOT NULL,
+        kind TEXT NOT NULL, delivery TEXT NOT NULL, trigger TEXT NOT NULL, next_at INTEGER, armed INTEGER NOT NULL DEFAULT 1,
+        pending_events INTEGER NOT NULL DEFAULT 0, pending_detail TEXT, last_fired_at INTEGER, fired_count INTEGER NOT NULL DEFAULT 0,
+        max_fires INTEGER, expires_at INTEGER NOT NULL, state TEXT NOT NULL, ended_reason TEXT, last_error TEXT,
+        deferred INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+      CREATE INDEX schedules_due ON schedules(state,next_at);
+      CREATE INDEX schedules_owner ON schedules(owner,state);
+      CREATE TABLE schedule_cursor(id INTEGER PRIMARY KEY CHECK(id=1), event_seq INTEGER NOT NULL);
+      INSERT INTO schedule_cursor VALUES(1,(SELECT coalesce(max(seq),0) FROM events));
+      CREATE INDEX events_kind_at ON events(kind,at);`,
+      // Migration 22: the agent record. agent_tiles links an actor to its tile
+      // (role agent for the tile's own bridge, nested for sessions opened inside
+      // it); titles keeps display names per layer; sessions.client records the
+      // connecting client name.
+      `ALTER TABLE sessions ADD COLUMN client TEXT;
+      CREATE TABLE agent_tiles(actor TEXT PRIMARY KEY REFERENCES actors(id), tile TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN('agent','nested')), linked_at INTEGER NOT NULL);
+      CREATE INDEX agent_tiles_tile ON agent_tiles(tile);
+      CREATE TABLE titles(subject TEXT NOT NULL, layer TEXT NOT NULL CHECK(layer IN('operator','overseer','peer')), title TEXT NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(subject,layer));
+      INSERT INTO titles(subject,layer,title,by,at) SELECT id,'peer',given_title,coalesce(titled_by,''),coalesce(titled_at,0) FROM session_views WHERE given_title IS NOT NULL;`,
+      // Migration 23: rename support reported per tile. NULL means the
+      // reporting Tessera predates renames; old titles rows stay, unread.
+      // rename_requests is the dedicated queue a tile's adapter drains with
+      // bridge-renames and settles with bridge-rename-result; it is not mail.
+      `ALTER TABLE session_views ADD COLUMN rename TEXT;ALTER TABLE session_views ADD COLUMN rename_reason TEXT;
+      CREATE TABLE rename_requests(id TEXT PRIMARY KEY, session TEXT NOT NULL, tile TEXT NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, by TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN('pending','accepted','failed')), reason TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE INDEX rename_requests_pending ON rename_requests(state,source,created_at);`,
+      // Migration 24: Messenger identity claims, one holder each, and the
+      // lease tokens Accord keeps so a holder's reply can acknowledge.
+      messengerClaimsSchema,
+      // Migration 25: where this host's agents reserved on linked hosts, so an
+      // id alone finds its host. The owning host stays the only authority.
+      `CREATE TABLE remote_reservations(id TEXT PRIMARY KEY, actor TEXT NOT NULL, authority TEXT NOT NULL, resource TEXT NOT NULL,
+        state TEXT NOT NULL, deadline INTEGER, duration_ms INTEGER, updated_at INTEGER NOT NULL);
+      CREATE INDEX remote_reservations_actor ON remote_reservations(actor);`]); this.now = now; this.leaderMs = leaderMs;
     transaction(this.db, () => {
       this.db.prepare("INSERT OR IGNORE INTO meta VALUES('authority',?)").run(id());
       this.db.prepare("INSERT OR IGNORE INTO meta VALUES('paused','false')").run();
       this.db.prepare("INSERT OR IGNORE INTO resources(id) VALUES('artifact')").run();
+      // Seeded once, when the lifecycle columns first exist; the silence pass
+      // floors last-activity at this instant so the backlog does not retire early.
+      this.db.prepare("INSERT OR IGNORE INTO meta VALUES('lifecycle_since',?)").run(this.now());
     });
     this.authority = this.db.prepare("SELECT value FROM meta WHERE key='authority'").get().value;
   }
@@ -86,23 +145,36 @@ export class Store {
     requireThat(row?.purpose === purpose, 'FORBIDDEN', `A ${purpose} credential is required`, 403);
     return row;
   }
-  openSession(enroller, body, secretFor) {
-    return this.command({id: `enroll:${enroller.id}`}, body, 'session.open', () => {
+  openSession(enroller, request, secretFor) {
+    // The client name is metadata, not part of the enrollment's identity: a
+    // native bridge re-enrolls with the key it used before client names existed.
+    const {client, ...body} = request;
+    if(client!==undefined){
+      text(client, 'client', 40);
+      requireThat(/^[A-Za-z0-9._ -]+$/.test(client), 'INVALID_INPUT', 'Invalid client name', 400);
+    }
+    const opened = this.command({id: `enroll:${enroller.id}`}, body, 'session.open', () => {
       text(body.label, 'label', 120); text(body.harness, 'harness', 80);
       const persistent=body.ttlMs===undefined;
       if(!persistent)integer(body.ttlMs, 'ttlMs', 1000, 86400000);
       const sessionId = id(), createdAt = this.now(), expiresAt = persistent ? persistentDeadline : createdAt + body.ttlMs;
       this.provision(sessionId, secretFor(sessionId), 'worker');
-      this.db.prepare('INSERT INTO sessions(id,label,harness,created_at,expires_at,closed_at,persistent) VALUES(?,?,?,?,?,NULL,?)').run(sessionId, body.label, body.harness, createdAt, expiresAt,Number(persistent));
+      this.db.prepare('INSERT INTO sessions(id,label,harness,client,created_at,expires_at,closed_at,persistent) VALUES(?,?,?,?,?,?,NULL,?)').run(sessionId, body.label, body.harness, client ?? null, createdAt, expiresAt,Number(persistent));
       this.emit('session.opened', {session: sessionId, label: body.label, harness: body.harness, expiresAt:persistent?null:expiresAt,persistent});
       return {sessionId, expiresAt:persistent?null:expiresAt, persistent, authority: this.authority};
-    });
+    }, client===undefined ? [] : [request]);
+    if(client!==undefined)this.mutate(()=>this.db.prepare('UPDATE sessions SET client=? WHERE id=? AND client IS NOT ?').run(client, opened.sessionId, client));
+    return opened;
   }
   endSession(actor, sessionId, body) {
     requireThat(actor.id === sessionId || actor.role === 'admin', 'NOT_OWNER', 'Session belongs to another actor', 403);
     return this.command(actor, body, `session.close:${sessionId}`, () => {
       requireThat(this.db.prepare('SELECT id FROM sessions WHERE id=?').get(sessionId), 'NOT_FOUND', 'Unknown session', 404);
       this.db.prepare('UPDATE sessions SET closed_at=COALESCE(closed_at,?) WHERE id=?').run(this.now(), sessionId);
+      // Explicit close is a permanent retirement: the credential is revoked and no
+      // heartbeat revives it. applyRetirement is a no-op on an already-retired row,
+      // keeping an earlier reason.
+      applyRetirement(this.db, (kind, data) => this.emit(kind, data), this.now(), sessionId, { reason: 'closed' });
       this.revokeSession(sessionId);
       this.emit('session.closed', {session: sessionId});
       return {closed: true, release: 'confirmation required for any held resource'};
@@ -114,6 +186,11 @@ export class Store {
       this.fence(claim, 'session ended');
       this.emit('claim.session_ended', {claim: claim.id, session: sessionId});
     }
+    // Linked hosts fence this session's remote actors too. endSession already
+    // enqueued 'closed' through applyRetirement for a live session; the dedupe
+    // index collapses this repeat within the same millisecond, and a session
+    // retired earlier (or expired) still reaches linked hosts here.
+    enqueueLifecycle(this.db, this.now(), sessionId, 'retired', { reason: 'closed' });
   }
   addPeer(actor, body) {
     requireThat(actor.role === 'admin', 'FORBIDDEN', 'Administrator required', 403);
@@ -142,11 +219,23 @@ export class Store {
       requireThat(!old||['id','instance','plugin','asset','enforcement'].every(k=>old[k]===binding[k]),'RESOURCE_CONFLICT','Resource binding changed');
       // A name used before starts above every generation it issued, so an old holder stays fenced.
       this.db.prepare("INSERT OR IGNORE INTO resources(id,generation) VALUES(?,coalesce((SELECT CAST(value AS INTEGER) FROM meta WHERE key='generation_floor'),0))").run(binding.id);
-      this.db.prepare('INSERT OR IGNORE INTO resource_bindings(id,instance,plugin,asset,enforcement) VALUES(?,?,?,?,?)').run(binding.id,binding.instance,binding.plugin,binding.asset,binding.enforcement);
-      this.db.prepare('UPDATE resource_bindings SET max_ownership_ms=?,allow_indefinite=? WHERE id=?').run(binding.maxOwnershipMs??null,binding.allowIndefinite?1:0,binding.id);
+      this.db.prepare('INSERT OR IGNORE INTO resource_bindings(id,instance,plugin,asset,enforcement,registered_at) VALUES(?,?,?,?,?,?)').run(binding.id,binding.instance,binding.plugin,binding.asset,binding.enforcement,this.now());
+      this.db.prepare('UPDATE resource_bindings SET max_ownership_ms=?,allow_indefinite=?,orphan_grace_ms=?,age_out_ms=? WHERE id=?').run(binding.maxOwnershipMs??null,binding.allowIndefinite?1:0,binding.orphanGraceMs??null,binding.ageOutMs??null,binding.id);
       if(body.pool)this.db.prepare('INSERT OR IGNORE INTO resource_pools VALUES(?,?)').run(binding.id,body.pool);
       this.emit('resource.registered',binding);return binding;
     });
+  }
+  // A cooperative resource nobody has held or queued on since ageOutMs is
+  // removed by the periodic pass; managed and process resources are never
+  // aged out, and registered_at floors the measurement at the upgrade.
+  ageOutCooperative(){
+    for(const b of this.db.prepare("SELECT id,age_out_ms,registered_at FROM resource_bindings WHERE plugin='cooperative'").all()){
+      const ageOut=b.age_out_ms??cooperativeAgeOutDefaultMs;
+      if(ageOut<=0)continue;
+      const last=this.db.prepare("SELECT max(created_at) at FROM tasks WHERE resource=?").get(b.id).at??0;
+      if(Math.max(b.registered_at??0,last)+ageOut>this.now())continue;
+      if(this.removeResource(b.id))this.emit('resource.aged_out',{id:b.id});
+    }
   }
   // Forget a withdrawn or retired resource once nothing holds, awaits or depends on it.
   removeResource(resource){
@@ -222,8 +311,8 @@ export class Store {
   releaseLeadership() {
     this.db.prepare('UPDATE leader SET until_ms=0 WHERE token=?').run(this.leaderToken);
   }
-  emit(kind, data) { this.db.prepare('INSERT INTO events(at,kind,data) VALUES(?,?,?)').run(this.now(), kind, JSON.stringify(data)); }
-  command(actor, body, operation, fn) {
+  emit(kind, data) { this.db.prepare('INSERT INTO events(at,kind,data) VALUES(?,?,?)').run(this.now(), kind, JSON.stringify(data)); this.onEvent?.(); }
+  command(actor, body, operation, fn, accepted = []) {
     text(body.key, 'key', 128);
     const fingerprint = hash(JSON.stringify({ operation, body }));
     return this.mutate(() => {
@@ -231,7 +320,7 @@ export class Store {
       requireThat(!session || (session.closed_at === null && session.expires_at > this.now()), 'SESSION_EXPIRED', 'Session ended', 401);
       const prior = this.db.prepare('SELECT * FROM commands WHERE actor=? AND key=?').get(actor.id, body.key);
       if (prior) {
-        requireThat(prior.payload_hash === fingerprint, 'KEY_REUSED', 'Idempotency key has a different payload');
+        requireThat(prior.payload_hash === fingerprint || accepted.some(alt => prior.payload_hash === hash(JSON.stringify({ operation, body: alt }))), 'KEY_REUSED', 'Idempotency key has a different payload');
         return JSON.parse(prior.response);
       }
       const response = fn();
@@ -319,7 +408,7 @@ export class Store {
     return this.command(actor, body, `renew:${claimId}`, () => {
       const claim = this.owned(actor, claimId);
       const reservation=this.task(claim.task_id).kind==='reservation';
-      requireThat((claim.state === 'running' || (reservation && claim.state === 'preparing')) && claim.deadline > this.now(),
+      requireThat((claim.state === 'running' || (reservation && claim.state === 'preparing')) && this.heldUntil(claim) > this.now(),
         'STALE_CLAIM', 'Claim is not active');
       const duration = windowDuration(body);
       requireThat(duration === null || reservation, 'INVALID_INPUT', 'Windows are only available for reservations', 400);
@@ -364,6 +453,38 @@ export class Store {
       this.emit('admission.changed', { paused: body.paused, actor: actor.id }); return { paused: body.paused };
     });
   }
+  // When an unreleased claim is fenced: its deadline, or for a running window with a
+  // live holder and nobody waiting, a grace after it. The ownership limit still binds.
+  heldUntil(claim) {
+    const r = claim.state === 'running' && this.db.prepare('SELECT duration_ms,orphaned_at FROM reservations WHERE task_id=?').get(claim.task_id);
+    if (!r || r.duration_ms === null || r.orphaned_at !== null || this.awaited(claim.resource)) return claim.deadline;
+    const limit = this.ownershipLimit(claim.resource) ?? Infinity;
+    return Math.max(claim.deadline, Math.min(claim.deadline + Math.min(r.duration_ms, windowGraceMs), claim.created_at + limit));
+  }
+  // How long recent holders really kept a resource (upper quartile), or null without enough history.
+  typicalHold(resource) {
+    const held = this.db.prepare(`SELECT e.at-c.created_at ms FROM events e JOIN claims c ON c.id=json_extract(e.data,'$.claim')
+      WHERE e.kind='claim.released' AND c.resource=? AND c.outcome='released' ORDER BY e.at DESC LIMIT 20`).all(resource).map(r => r.ms).sort((a, b) => a - b);
+    return held.length < 5 ? null : held[Math.ceil(held.length * 0.75) - 1];
+  }
+  likelyFreeAt(claim) {
+    const usual = this.typicalHold(claim.resource), at = usual === null ? 0 : claim.created_at + usual;
+    return at > this.now() && at < claim.deadline ? at : undefined;
+  }
+  // Observations are a feed, not ownership history: only that feed and settled
+  // delivery bookkeeping are trimmed. Returns whether another batch waits.
+  pruneHistory(batch = 5000) {
+    const now = this.now();
+    return this.mutate(() => {
+      this.db.prepare("DELETE FROM lifecycle_outbox WHERE state!='queued' AND created_at<?").run(now - 14 * 86400000);
+      this.db.prepare('DELETE FROM remote_reservations WHERE updated_at<?').run(now - 60 * 86400000);
+      return this.db.prepare("DELETE FROM events WHERE seq IN (SELECT seq FROM events WHERE kind='session.observed' AND at<? LIMIT ?)").run(now - 14 * 86400000, batch).changes === batch;
+    });
+  }
+  awaited(resource) {
+    return !!this.db.prepare(`SELECT 1 FROM tasks t LEFT JOIN reservations r ON r.task_id=t.id WHERE t.state='queued'
+      AND (t.resource=? OR r.pool IN (SELECT pool FROM resource_pools WHERE resource=?)) LIMIT 1`).get(resource, resource);
+  }
   sweep() {
     this.mutate(() => {
       for (const session of this.db.prepare('SELECT id FROM sessions WHERE closed_at IS NULL AND expires_at<=?').all(this.now())) {
@@ -371,10 +492,29 @@ export class Store {
         this.revokeSession(session.id); this.emit('session.expired', {session: session.id});
       }
       for (const claim of this.db.prepare("SELECT * FROM claims WHERE state IN ('preparing','running') AND deadline<=?").all(this.now())) {
+        if (this.heldUntil(claim) > this.now()) continue;
         this.fence(claim, 'lease expired');
         this.emit('claim.expired', { claim: claim.id, generation: claim.generation });
       }
+      // An orphaned hold releases once its grace passes. Everything after the
+      // fence is the ordinary path: managed resources wait for the provider's
+      // confirmed stop, an unconfirmed release stays held, and the queue
+      // advances on confirmation.
+      for (const claim of this.db.prepare(`SELECT c.* FROM claims c JOIN reservations r ON r.task_id=c.task_id
+        LEFT JOIN resource_bindings b ON b.id=c.resource
+        WHERE c.state IN ('preparing','running') AND r.orphaned_at IS NOT NULL
+        AND r.orphaned_at+COALESCE(b.orphan_grace_ms,?)<=?`).all(orphanGraceDefaultMs, this.now())) {
+        this.fence(claim, 'holder retired');
+        this.emit('claim.orphan_expired', { claim: claim.id, generation: claim.generation, resource: claim.resource });
+      }
     });
+  }
+  nextDeadline(){
+    const session=this.db.prepare('SELECT min(expires_at) at FROM sessions WHERE closed_at IS NULL').get().at;
+    const claim=Math.min(...this.db.prepare("SELECT * FROM claims WHERE state IN ('preparing','running')").all().map(c=>this.heldUntil(c)));
+    const queue=this.db.prepare("SELECT min(r.queued_until) at FROM tasks t JOIN reservations r ON r.task_id=t.id WHERE t.state='queued'").get().at;
+    const sched=this.db.prepare("SELECT min(next_at) at FROM schedules WHERE state='active' AND next_at IS NOT NULL").get().at;
+    return Math.min(session??Infinity,claim,queue??Infinity,sched??Infinity);
   }
   pending() { return this.db.prepare("SELECT * FROM claims WHERE state IN ('preparing','releasing','revoking') ORDER BY created_at").all(); }
   activated(claimId) {
@@ -412,16 +552,34 @@ export class Store {
       this.emit('driver.unavailable', { claim: claimId, reason: code });
     });
   }
-  board(after = 0) {
+  board(after = 0, {active=false,limit,before}={}) {
     this.assertLeader();
-    const tasks = this.db.prepare('SELECT * FROM tasks ORDER BY created_at,rowid').all();
-    const claims = this.db.prepare('SELECT * FROM claims ORDER BY created_at,rowid').all();
-    const events = this.db.prepare('SELECT * FROM events WHERE seq>? ORDER BY seq LIMIT 500').all(after).map(e => ({ ...e, data: JSON.parse(e.data) }));
-    const holders = claims.filter(c => c.state !== 'closed');
-    for (const task of tasks) task.blockedBy = task.dependency && this.task(task.dependency).state !== 'succeeded' ? 'dependency' : task.state === 'queued' && holders.some(c=>c.resource===task.resource) ? 'resource held' : null;
-    return { authority: this.authority, epoch: this.epoch, observedAt: this.now(), paused: this.db.prepare("SELECT value FROM meta WHERE key='paused'").get().value === 'true',
-      tasks, claims, sessions:this.db.prepare('SELECT * FROM sessions ORDER BY created_at').all(), resource: { id: 'artifact', capacity: 1, enforcement: 'enforced-at-artifact-API', holders: holders.filter(c=>c.resource==='artifact').map(c => c.id) },
-      resources:this.db.prepare('SELECT r.id,b.plugin,b.asset,b.enforcement FROM resources r LEFT JOIN resource_bindings b ON b.id=r.id ORDER BY r.id').all().map(r=>({...r,capacity:1,holders:holders.filter(c=>c.resource===r.id).map(c=>c.id)})), events,
-      cursor: events.at(-1)?.seq ?? after, hasMore: events.length === 500 };
+    if(limit!==undefined)integer(limit,'limit',1,100);
+    if(before!==undefined)integer(before,'before',1,Number.MAX_SAFE_INTEGER);
+    const conditions=[];if(active)conditions.push("state IN ('queued','preparing','running','recovering','releasing','cancelling')");
+    if(before!==undefined)conditions.push('rowid<?');
+    const paged=limit!==undefined;
+    const rows=this.db.prepare(`SELECT ${paged?'rowid boardRow,*':'*'} FROM tasks ${conditions.length?'WHERE '+conditions.join(' AND '):''} ORDER BY ${paged?'rowid DESC':'created_at,rowid'} ${paged?'LIMIT ?':''}`)
+      .all(...(before!==undefined?[before]:[]),...(paged?[limit+1]:[]));
+    const moreTasks=paged&&rows.length>limit;if(moreTasks)rows.pop();
+    const nextBefore=moreTasks?rows.at(-1).boardRow:undefined;
+    const tasks=paged?rows.reverse().map(({boardRow,...task})=>task):rows;
+    const holders=this.db.prepare("SELECT * FROM claims WHERE state!='closed'").all();
+    const claims=active?holders:paged?this.db.prepare(`SELECT * FROM claims WHERE task_id IN (${tasks.map(()=>'?').join(',')}) ORDER BY created_at,rowid`).all(...tasks.map(t=>t.id))
+      :this.db.prepare('SELECT * FROM claims ORDER BY created_at,rowid').all();
+    const events=this.db.prepare('SELECT * FROM events WHERE seq>? ORDER BY seq LIMIT 500').all(after).map(e=>({...e,data:JSON.parse(e.data)}));
+    const held=new Map();for(const c of holders){if(!held.has(c.resource))held.set(c.resource,[]);held.get(c.resource).push(c.id);}
+    const states=new Map(tasks.some(t=>t.dependency)?tasks.map(t=>[t.id,t.state]):[]);
+    for(const task of tasks){
+      if(task.dependency&&!states.has(task.dependency))states.set(task.dependency,this.task(task.dependency).state);
+      task.blockedBy=task.dependency&&states.get(task.dependency)!=='succeeded'?'dependency':task.state==='queued'&&held.has(task.resource)?'resource held':null;
+    }
+    const actors=active||paged?[...new Set(claims.map(c=>c.actor))]:[];
+    const sessions=active||paged?this.db.prepare(`SELECT * FROM sessions WHERE id IN (${actors.map(()=>'?').join(',')}) ORDER BY created_at`).all(...actors)
+      :this.db.prepare('SELECT * FROM sessions ORDER BY created_at').all();
+    return {authority:this.authority,epoch:this.epoch,observedAt:this.now(),paused:this.db.prepare("SELECT value FROM meta WHERE key='paused'").get().value==='true',
+      tasks,claims,sessions,resource:{id:'artifact',capacity:1,enforcement:'enforced-at-artifact-API',holders:held.get('artifact')??[]},
+      resources:this.db.prepare('SELECT r.id,b.plugin,b.asset,b.enforcement,b.orphan_grace_ms,b.age_out_ms FROM resources r LEFT JOIN resource_bindings b ON b.id=r.id ORDER BY r.id').all().map(r=>({...r,capacity:1,holders:held.get(r.id)??[]})),events,
+      cursor:events.at(-1)?.seq??after,hasMore:events.length===500,...(paged?{moreTasks,...(moreTasks?{nextBefore}:{})}:{}),...(active?{active:true}:{})};
   }
 }

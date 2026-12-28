@@ -4,7 +4,7 @@
 import { mkdirSync,rmSync,writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { redact } from './session-awareness.mjs';
-import { integer,requireThat,text } from './common.mjs';
+import { hookSources,integer,requireThat,text } from './common.mjs';
 
 const safeId=/^[a-zA-Z0-9._:-]{1,200}$/,hour=3600000,keep=(map,limit)=>{while(map.size>limit)map.delete(map.keys().next().value);};
 export class Attention {
@@ -15,10 +15,12 @@ export class Attention {
     collaboration.onDeliver=recipient=>this.arrived(recipient);
   }
   key({source,externalId}){
-    requireThat(['codex','claude'].includes(source),'INVALID_INPUT','Unsupported hook source',400);text(externalId,'externalId',200);
+    requireThat(hookSources.includes(source),'INVALID_INPUT','Unsupported hook source',400);text(externalId,'externalId',200);
     return `${source}-${externalId}`;
   }
   owner({source,externalId}){const b=this.db.prepare('SELECT actor FROM session_bindings WHERE source=? AND external_id=?').get(source,externalId);return b?{id:b.actor}:null;}
+  // Whether a wake hook has waited for one of this session's conversations since the host started.
+  hasWakeHook(actor){return this.db.prepare("SELECT external_id FROM session_bindings WHERE actor=? AND source='claude'").all(actor.id).some(b=>this.owners.has(`claude-${b.external_id}`));}
   memory(key){const m=this.shown.get(key)??new Map();this.shown.delete(key);this.shown.set(key,m);keep(this.shown,2000);return m;}
   mark(key,ids){const m=this.memory(key);for(const id of ids)m.set(id,true);keep(m,500);}
   unseen(key,owner){const m=this.memory(key);return this.collaboration.newest(owner).filter(x=>!m.has(x.deliveryId));}
@@ -28,7 +30,7 @@ export class Attention {
   arrived(recipient){
     for(const c of this.db.prepare(`SELECT source,external_id FROM session_bindings WHERE actor=? UNION SELECT source,external_id FROM session_mailbox_aliases WHERE actor=?
       UNION SELECT source,external_id FROM session_views WHERE id=? AND external_id IS NOT NULL`).all(recipient,recipient,recipient)){
-      if(!['codex','claude'].includes(c.source))continue;
+      if(!hookSources.includes(c.source))continue;
       const file=this.flag(`${c.source}-${c.external_id}`);if(file)writeFileSync(file,'',{mode:0o600});
     }
     this.poll();
@@ -57,9 +59,9 @@ export class Attention {
   }
   // Older mail waits for the next boundary, so a restart cannot wake every idle session.
   wakeable(key,owner){return this.unseen(key,owner).some(m=>m.kind!=='notification'&&Date.parse(m.at)>=this.since);}
-  // Waiting is one wait, not a mode: without this every later Codex turn would be held.
+  // Waiting is one wait, not a mode: without this every later held turn would wait again.
   resume(args){
-    const owner=this.owner(args);if(args.source!=='codex'||!owner)return;
+    const owner=this.owner(args);if(args.source==='claude'||!owner)return;
     this.store.mutate(()=>this.db.prepare("UPDATE session_views SET state='working' WHERE id=? AND state='waiting'").run(owner.id));
   }
   spent(key){const now=this.store.now(),times=(this.wakes.get(key)??[]).filter(t=>now-t<hour);this.wakes.delete(key);this.wakes.set(key,times);keep(this.wakes,2000);return times;}

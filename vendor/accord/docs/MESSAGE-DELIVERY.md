@@ -20,8 +20,8 @@ mail. A queued message is never evidence of agreement to a handoff.
 ## Supported clients: context hooks
 
 `accord install` merges the same small adapter into Claude's user settings and
-Codex's `hooks.json`. Existing handlers, permissions, disabled-hook settings and
-trust decisions remain intact. Run `accord install --dry-run` to inspect changes.
+Codex's `hooks.json`. Antigravity gets it in a plugin of its own. Existing handlers,
+permissions, disabled-hook settings and trust decisions remain intact. Run `accord install --dry-run` to inspect changes.
 New sessions load the hooks; Codex requires its own review of untrusted definitions
 through `/hooks`. Accord does not write approval hashes or enable disabled hooks.
 
@@ -37,7 +37,7 @@ response counts as already shown. Resume and compaction can show
 still-unacknowledged mail again. This memory is not a mailbox: losing it can repeat a
 message but cannot acknowledge or delete one. Empty, unavailable and malformed cases
 produce no context. Hook execution has a 1.5-second ceiling and a 500ms local request
-timeout. The Node hook respects the harness's Stop recursion guard. A Codex hold does
+timeout. The Node hook respects the harness's Stop recursion guard. A held turn does
 not need it: a hold ends when the wake budget or nine minutes runs out.
 
 Routine boundaries go through `src/hook.sh`. The service raises one flag file per
@@ -57,6 +57,11 @@ Hooks reach a model only at a boundary, and an idle conversation has none.
   nine minutes, only after the agent announces `state: waiting`. That state clears on the
   wake or the next user prompt. Tested against the documented hook contract, not yet on
   a real Codex session.
+- **Antigravity:** the same hold, and only for a turn the model finished: one the user
+  canceled ends at once. Its app runs one MCP process for every conversation, so the bridge
+  tells them apart by the conversation ID on each call, and a subagent links as `nested`.
+  Confirmed with a real `agy` session: it announced a wait, woke for a peer message and
+  replied. Not yet confirmed in the app.
 - **Anything else:** `accord inbox --wait-ms` blocks for up to an hour at no token cost.
 
 A wake spends the recipient's tokens, so it is deliberately narrow. Only a direct
@@ -94,6 +99,74 @@ new recipient for them.
 The local `context-inbox` collaboration operation is administrator-only and is not
 forwardable through host links. Host links still deliver messages to Messenger;
 hooks and unread counts see the same durable state regardless of sender host.
+
+## Retired recipients
+
+A send to a retired address follows the retired session's successor chain
+(resolved through at most ten hops) when it ends at a live recipient: the mail
+is delivered to the successor and the send result carries
+`redirectedTo: '<authority>/<id>'`. With no live successor the send still fails
+immediately with `RECIPIENT_RETIRED` (410), naming the last known successor in
+the error when one is recorded. The receiving host applies the same rule to
+remote envelopes, so mail queued before a retirement lands with the successor
+too; without one the sender's outbox marks that envelope `failed` permanently
+instead of retrying it. Unread mail already delivered to the retired address
+stays readable by the successor through the bound-conversation aliases
+described above.
+
+## Tile agents
+
+A Tessera tile is its own observed session, but the agent running inside it
+changes over time. `tileAgent(tile)` — used by `bridge-inbox` for `tessera`
+observations — resolves the actor currently speaking for the tile: the
+`tessera:<tile>` binding's actor followed through successors (≤10 hops) while
+retired or closed, and when that chain dies or no binding exists, the most
+recently linked live `agent`-role actor. Nested actors never qualify. The
+bridge inbox returns mail for that actor plus the tile observation's own
+inbox, deduplicated by delivery id, so mail addressed to the tile's real agent
+is actually surfaced to the adapter. `agentRecord.tile` carries
+`current: true` on the actor the rule picks.
+
+Enrollment narrows who may claim a tile: Tessera exports
+`TESSERA_TILE_AGENT=<flavor>` (claude, codex, devin, omp, agy, shell) in each
+tile's environment. An MCP enrollment links as `agent` only when its client
+family matches — codex clients need `codex`, claude clients need `claude`,
+zcode needs `zcode`, and any other client needs a flavor outside
+codex/claude/zcode/shell. A mismatch links as `nested` and never takes the
+`tessera:<tile>` binding, so a scratch client run inside an agent's tile
+cannot steal its mailbox. With the variable unset, enrollment behaves exactly
+as before.
+
+## Scheduled deliveries
+
+A `schedule` produces ordinary outbox messages sent from the
+`<authority>/accord-scheduler` principal, never from the owner, so they bypass
+the self-message rule and cannot be mistaken for the owner's own words. The
+message text reads `Scheduled by <owner label> (<schedule id>): <text>` plus
+any event detail; the envelope data carries `scheduledBy` (the owner's
+address) and `scheduleId`, which surfaces in the inbox view so adapters such
+as Tessera can apply the owner's wake policy — including native-prompt
+delivery when the schedule requested `wake`. Tessera types native-prompt
+scheduled mail once the tile's agent is idle: before typing it checks
+`bridge-unread` so a message the agent already read is dropped instead of
+typed, and queued messages with the same `scheduleId` coalesce so only the
+newest wake waits. Scheduled message ids are deterministic, so retries cannot
+duplicate a delivery; every other outbox rule — `RECIPIENT_*` failures, expiry
+and the durable queue — applies unchanged.
+
+Schedules can be `persistent` (`expiresInMs` is refused alongside it): they
+never expire and show `persistent: true` instead of `expiresAt`. They can be
+paused with `schedule-pause` — paused rows ignore events and fires, resume
+re-arms the trigger from now, and non-persistent paused rows still expire on
+schedule. An interval schedule whose previous fire is still unread skips the
+next fire rather than stacking wakes. A retired target at fire time follows
+its successor when one is live and ends `target-retired` when none is. Rows
+leaving `active`/`paused` keep a 72-hour retention window in `expires_at`
+before the tick deletes them. The designated overseer may list all schedules
+and pause or cancel any owner's rows.
+
+`bridge-unread {ids}` lets a host adapter ask which delivery ids are still
+unread (still pending or offered) before typing them.
 
 ## Qualification
 

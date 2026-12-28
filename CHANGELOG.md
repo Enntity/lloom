@@ -17,6 +17,7 @@ All notable changes to LLooM will be documented in this file. The format follows
 
 ### Changed
 
+- Bundle Accord 0.12.0: a conversation that reconnects keeps its reservations, a window nobody waits for gets a short grace after it ends, delivery to an unreachable or outdated host backs off, and a slow GPU or container probe no longer hides reported workloads. Accord's database moves to migration 25, which earlier versions refuse to open.
 - The SparkGLM recipe's `--model` values are the product's own `./start.sh --model` names: `glm-5.3-flash` (default) and `sage-s2.1-flash`, which were `glm53-flash` and `sage-s21-flash`. What each installs is unchanged. The earlier names still work, typed or remembered from an install, through a new recipe option field, `aliases` (`{ "old": "value" }`), which validation checks names a value and is not one. Pin names may now contain `.`.
 
 ### Fixed

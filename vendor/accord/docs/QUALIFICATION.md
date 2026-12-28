@@ -19,6 +19,7 @@ outside the fixture suite:
 | Managed process groups stay held until confirmed absent after a crash | macOS, Linux |
 | Docker and systemd workloads are stopped before a reservation is regranted | Two Linux hosts |
 | An idle session wakes on a peer message and handles it unprompted | Claude Code |
+| A held turn wakes on a peer message and replies to it | Antigravity's `agy` |
 | Installed config connects and lists Accord's tools, without a model turn | OpenCode, Grok Build, Hermes |
 | Installed config starts Accord's MCP server, without a model turn | DeepSeek Harness (`dsh web`) |
 
@@ -30,7 +31,8 @@ outside the fixture suite:
 - Capacity pools on a live fleet.
 - OMP and ZCode, whose config is written but which have not been run against Accord. Devin
   has only its registration fixture here.
-- A full agent turn through any client other than Claude Code and Codex.
+- A full agent turn through any client other than Claude Code, Codex and Antigravity's `agy`.
+- Antigravity's app, whose one MCP process for all conversations is tested with fixtures.
 - The Unix socket, link proof and session sharing on real hosts. All three are tested
   against real services with fixtures.
 

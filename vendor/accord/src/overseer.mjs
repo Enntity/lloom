@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 import { hash, id, integer, requireThat, text, token } from "./common.mjs";
 import { redact } from "./session-awareness.mjs";
+import { quietAfterMs } from "./lifecycle.mjs";
+
+// One question per quiet spell; asking again never got an answer the first one did not.
+const quietWork = { kind: "quiet-session", quietMs: quietAfterMs, cooldownMs: 14400000, maxPings: 1 };
+const earlierQuietWork = { kind: "quiet-session", quietMs: 900000, cooldownMs: 900000, maxPings: 3 };
 
 export class Overseer {
   constructor(store, awareness, collaboration) {
@@ -26,13 +31,10 @@ export class Overseer {
         );
       this.db.prepare("INSERT OR IGNORE INTO overseer_rules VALUES(?,?,1)").run(
         "quiet-work",
-        JSON.stringify({
-          kind: "quiet-session",
-          quietMs: 900000,
-          cooldownMs: 900000,
-          maxPings: 3,
-        }),
+        JSON.stringify(quietWork),
       );
+      this.db.prepare("UPDATE overseer_rules SET config=? WHERE id='quiet-work' AND config=?")
+        .run(JSON.stringify(quietWork), JSON.stringify(earlierQuietWork));
     });
   }
   configure(actor, body) {
@@ -174,7 +176,7 @@ export class Overseer {
       this.db
         .prepare(
           `INSERT INTO overseer_incidents(id,rule_id,subject,session_id,state,evidence,opened_at,updated_at) VALUES(?,?,?,?,'open',?,?,?)
-        ON CONFLICT(rule_id,subject) DO UPDATE SET session_id=excluded.session_id,state='open',evidence=excluded.evidence,opened_at=excluded.opened_at,updated_at=excluded.updated_at,last_sent=0,attempts=0,episode=overseer_incidents.episode+1`,
+        ON CONFLICT(rule_id,subject) DO UPDATE SET session_id=excluded.session_id,state='open',evidence=excluded.evidence,opened_at=excluded.opened_at,updated_at=excluded.updated_at,last_sent=CASE WHEN session_id=excluded.session_id THEN last_sent ELSE 0 END,attempts=0,episode=overseer_incidents.episode+1`,
         )
         .run(
           incidentId,
@@ -194,8 +196,19 @@ export class Overseer {
     });
   }
   quietEligible(row) {
-    if (this.db.prepare('SELECT 1 FROM sessions WHERE id=? AND closed_at IS NOT NULL').get(row.id)) return false;
-    return row.source !== 'agent' || !this.db.prepare('SELECT 1 FROM session_bindings b JOIN session_views n ON n.source=b.source AND n.external_id=b.external_id WHERE b.actor=? AND n.hidden=0').get(row.id);
+    if (this.db.prepare('SELECT 1 FROM sessions WHERE id=? AND (closed_at IS NOT NULL OR retired_at IS NOT NULL)').get(row.id)) return false;
+    if (row.retired_at !== null && row.retired_at !== undefined) return false;
+    // An agent seen through several records is asked once: through its native
+    // conversation, else its tile, else its own record.
+    const agent = row.source === 'agent' ? row.id : row.source === 'tessera' ? this.sessions.tileAgent(row.external_id)
+      : this.db.prepare('SELECT b.actor FROM session_bindings b JOIN sessions s ON s.id=b.actor WHERE b.source=? AND b.external_id=? AND s.closed_at IS NULL AND s.retired_at IS NULL').get(row.source, row.external_id)?.actor;
+    // A transcript nobody joined from has no reader.
+    if (!agent) return !this.sessions.thresholds().scanned.includes(row.source);
+    if (['agent', 'tessera'].includes(row.source) && this.db.prepare(`SELECT 1 FROM session_bindings b JOIN session_views n ON n.source=b.source AND n.external_id=b.external_id
+      WHERE b.actor=? AND n.hidden=0 AND n.id!=? AND (n.source!='tessera' OR ?='agent')`).get(agent, row.id, row.source)) return false;
+    // A running job or a held resource already says why it is quiet.
+    return !this.mail.holds({ id: agent }).some((h) => h.state === 'running') &&
+      !this.db.prepare("SELECT 1 FROM agent_jobs WHERE actor=? AND state IN ('working','waiting') AND updated_at>?").get(agent, this.store.now() - 86400000);
   }
   quiet() {
     const now = this.store.now();
@@ -204,9 +217,14 @@ export class Overseer {
     ))
       for (const row of this.db
         .prepare(
-          "SELECT v.* FROM session_views v WHERE v.hidden=0 AND NOT EXISTS (SELECT 1 FROM remote_routes r WHERE r.actor=v.id)",
+          `SELECT v.* FROM session_views v JOIN (
+            SELECT id FROM session_views WHERE hidden=0 AND state='working'
+            UNION SELECT subject FROM overseer_samples WHERE rule_id=?
+            UNION SELECT session_id FROM overseer_incidents WHERE rule_id=? AND state!='resolved'
+          ) relevant ON relevant.id=v.id
+          WHERE v.hidden=0 AND NOT EXISTS (SELECT 1 FROM remote_routes r WHERE r.actor=v.id)`,
         )
-        .all()) {
+        .all(rule.id,rule.id)) {
         const quiet = now - row.progress_at,
           eligible =
             !row.private &&
@@ -321,6 +339,7 @@ export class Overseer {
         !rule?.enabled ||
         session.hidden ||
         session.private ||
+        (session.retired_at !== null && session.retired_at !== undefined) ||
         session.snoozed_until > now ||
         (session.expected_at && session.expected_at > now) ||
         ["done", "failed", "exited", "cancelled", "waiting", "blocked"].includes(
@@ -334,6 +353,8 @@ export class Overseer {
       // Recheck current progress immediately before sending: a report may have
       // arrived since the detector opened this incident.
       if(rule.kind==='quiet-session' && (!this.quietEligible(session)||session.state!=='working'||now-session.progress_at<rule.quietMs))continue;
+      // A gap in monitoring, such as a sleeping laptop, reopens the incident but not the question.
+      if(rule.kind==='quiet-session' && !row.attempts && row.last_sent>=session.progress_at)continue;
       if (
         rule.kind !== "quiet-session" &&
         now - evidence.observedAt > rule.maxAgeMs
@@ -362,7 +383,7 @@ export class Overseer {
           key,
           to: recipient,
           kind: "notification",
-          text: `Accord check-in: ${why} Please report progress, a blocker, expected wait, or completion. No resource has been released. Incident ${row.id}.`,
+          text: `Accord check-in: ${why} Reply to this message with progress, a blocker, an expected wait, or completion. No resource has been released. Incident ${row.id}.`,
         });
       this.store.mutate(() => {
         this.db
@@ -376,5 +397,38 @@ export class Overseer {
         });
       });
     }
+  }
+  // A reply to a check-in is the progress report it asked for. It covers the sender's
+  // own record and the native conversation bound to it, as of when it was written.
+  receive() {
+    for (const message of this.mail.inbox(this.actor).messages) {
+      const [authority, session] = message.from.split("/");
+      const actor = authority === this.store.authority ? session
+        : this.db.prepare("SELECT actor FROM remote_routes WHERE authority=? AND session_id=?").get(authority, session)?.actor;
+      if (actor)
+        this.store.mutate(() => {
+          this.db
+            .prepare(`UPDATE session_views SET progress_at=max(progress_at,:at) WHERE id=:actor
+              OR id IN (SELECT v.id FROM session_bindings b JOIN session_views v ON v.source=b.source AND v.external_id=b.external_id WHERE b.actor=:actor)`)
+            .run({ at: Math.min(Date.parse(message.at), this.store.now()), actor });
+          this.store.emit("overseer.replied", { session: actor });
+        });
+      this.mail.read(this.actor, { deliveryId: message.deliveryId });
+    }
+  }
+  // A check-in asks about one episode. Once that is over, an unread one only
+  // repeats a stale claim, so it leaves the recipient's inbox.
+  withdraw() {
+    const incident = this.db.prepare(
+      "SELECT state,opened_at FROM overseer_incidents WHERE id=?",
+    );
+    const withdrawn = this.mail.withdraw(this.actor, ({ text, at }) => {
+      const asked = /^Accord check-in: .* Incident ([0-9a-f-]{36})\.$/s.exec(text);
+      if (!asked) return false;
+      const row = incident.get(asked[1]);
+      return row?.state !== "open" || at < row.opened_at;
+    });
+    if (withdrawn)
+      this.store.mutate(() => this.store.emit("overseer.withdrawn", { withdrawn }));
   }
 }

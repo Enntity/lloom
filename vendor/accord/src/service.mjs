@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -9,12 +9,18 @@ import { requireThat } from './common.mjs';
 
 const xml = s => s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const unxml = s => s.replaceAll('&quot;','"').replaceAll('&gt;','>').replaceAll('&lt;','<').replaceAll('&amp;','&');
-export function servicePlan({data,home=homedir(),platform=process.platform,node=process.execPath,cli=fileURLToPath(new URL('./cli.mjs',import.meta.url))}={}) {
+// launchd keeps nothing a service prints unless told where. The data directory is private.
+const logFile=data=>join(data,'service.log');
+export function trimLog(data,limit=5*1024*1024){
+  const log=logFile(data);if(!existsSync(log)||statSync(log).size<=limit)return;
+  copyFileSync(log,`${log}.1`);truncateSync(log);
+}
+export function servicePlan({data,home=homedir(),platform=process.platform,node=process.execPath,cli=fileURLToPath(new URL('./cli.mjs',import.meta.url)),log=true}={}) {
   data=resolve(data);home=resolve(home);
   if(platform==='darwin'){
     const path=join(home,'Library','LaunchAgents','org.enntity.accord.plist');
     const args=[node,cli,'up','--data',data];
-    const content=`<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>Label</key><string>org.enntity.accord</string><key>ProgramArguments</key><array>${args.map(a=>`<string>${xml(a)}</string>`).join('')}</array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer></dict></plist>\n`;
+    const content=`<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>Label</key><string>org.enntity.accord</string><key>ProgramArguments</key><array>${args.map(a=>`<string>${xml(a)}</string>`).join('')}</array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>${log?['Out','Error'].map(s=>`<key>Standard${s}Path</key><string>${xml(logFile(data))}</string>`).join(''):''}</dict></plist>\n`;
     return {path,content,command:'launchctl',args:['bootstrap',`gui/${process.getuid?.()??0}`,path],scope:'user login service'};
   }
   requireThat(platform==='linux','SERVICE_UNSUPPORTED','Automatic startup supports launchd and systemd user services; use accord up under your supervisor on this platform',400);
@@ -31,7 +37,7 @@ function earlierService(text,options){
     ? /<key>ProgramArguments<\/key><array><string>([^<]*)<\/string><string>([^<]*)<\/string>/.exec(text)?.slice(1).map(unxml)
     : /^ExecStart=("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")/m.exec(text)?.slice(1).map(s=>{try{return JSON.parse(s).replaceAll('%%','%');}catch{return null;}});
   if(!paths?.every(Boolean)||!/[\\/]src[\\/]cli\.mjs$/.test(paths[1]))return false;
-  return servicePlan({...options,node:paths[0],cli:paths[1]}).content===text;
+  return [true,false].some(log=>servicePlan({...options,node:paths[0],cli:paths[1],log}).content===text);
 }
 export function installService(options={}) {
   const plan=servicePlan(options);

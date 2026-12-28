@@ -17,8 +17,10 @@ One agent is editing the checkout. Another is about to reset it. A third needs t
 GPU the first one reserved. Accord gives them a shared directory, durable messages,
 and a queue, so you can stop carrying updates between terminals.
 
-**0.6.7:** sessions silent for 36 hours leave the board instead of showing as working,
-and a coordinator restart no longer repeats "is running" notices for windows it resumes.
+**0.8.1:** a fix for `KEY_REUSED` on native-bridge reconnect after upgrading
+to 0.8.0. 0.8.0 added durable scheduled messages delivered from the
+`accord-scheduler` principal, workload observations on resources, and one agent
+record per participant — origin titles, tile links and client names.
 [Release notes](CHANGELOG.md) · [Upgrading](docs/UPGRADING.md)
 
 ## Get started
@@ -27,7 +29,7 @@ You need Node.js 22.16 or newer. macOS and Linux support automatic service setup
 On Windows, run `accord up` under your own supervisor after installation.
 
 ```sh
-npm install -g https://github.com/Enntity/accord/releases/download/v0.6.7/enntity-accord-0.6.7.tgz
+npm install -g https://github.com/Enntity/accord/releases/download/v0.12.0/enntity-accord-0.12.0.tgz
 accord install
 ```
 
@@ -135,6 +137,7 @@ A linked machine doesn't see your session history unless you turn that on with
 | --- | --- |
 | Claude Code | Discovery, messages, reservations and idle wake |
 | Codex CLI | Discovery, messages and reservations; held-turn hook tested in fixtures |
+| Antigravity (app and `agy`) | Discovery, messages, reservations and a held turn that wakes for mail, confirmed in `agy` |
 | OpenCode, Grok Build, Hermes | All tools and startup instructions, confirmed connecting |
 | DeepSeek Harness (`dsh`, `dsh web`, desktop) | All tools and startup instructions, confirmed connecting from `dsh web` |
 | OMP, ZCode, Devin | All tools and startup instructions, written to their config but not yet confirmed running |
@@ -178,6 +181,7 @@ Shell scripts can use `accord run -- COMMAND`, or commands such as `accord find`
 
 - [Install options and how joining works](docs/BOOTSTRAP.md)
 - [Message delivery and wakes](docs/MESSAGE-DELIVERY.md)
+- [Messenger identity claims](docs/MESSENGER-CLAIMS.md)
 - [The web board](docs/WEB.md)
 - [Sessions, search, jobs and the overseer](docs/SESSION-BACKPLANE.md)
 - [Host telemetry](docs/telemetry.md)

@@ -26,7 +26,7 @@ claim never returns its old resource credential.
 | --- | --- | --- |
 | GET | `/health` | Authenticated leadership health |
 | GET | `/v1/me` | Authenticated `{id,role}` |
-| GET | `/v1/board?after=0` | Current tasks, claims, hold, admission state, up to 500 events, cursor and hasMore |
+| GET | `/v1/board?after=0` | Tasks, claims, holds, admission state and up to 500 events; optional `active=true`, `limit=1..100`, `before` |
 | POST | `/v1/tasks` | `{key,title,input,expectedHash,dependency?,maxAttempts?}` → `{taskId}` |
 | POST | `/v1/claim` | `{key,taskId?,leaseMs?}` → claim, task, driver URL; resourceToken only when active |
 | GET | `/v1/claims/{id}` | Owner-only claim status, task and active resource credential |
@@ -47,6 +47,38 @@ apart from their lifecycle, checkpoint and result. This release has a 5,000-task
 limit, 100,000 accepted-command limit, and 100,000-artifact limit. History is not
 pruned. It is a bounded database, not a long-lived retention service.
 
+## Bounded reads
+
+Legacy HTTP reads retain their full records. Optional paging selects a smaller view;
+no history is deleted and reading never acknowledges a message.
+
+- Board: `limit` selects the newest task page; pass `nextBefore` as `before` for
+  older tasks. Tasks within each page remain oldest first. `active=true` selects
+  live tasks and claims. Resource holders always include all open claims, even
+  when their tasks are outside the page. The event `after`/`cursor` is independent
+  of task paging. MCP defaults to 20 task previews; `detail:true` returns the same
+  page with complete task records. The web board requests the active view.
+- Collaboration `inbox`: `limit` (default 20 when paging, maximum 100) or `cursor`
+  opts into pages capped near 24 KiB, retaining complete message bodies. Pass the
+  returned `cursor` unchanged for the next page. It identifies a delivery owned
+  by this inbox and remains valid after that delivery is acknowledged. MCP opts
+  into paging by default. Without these arguments the legacy HTTP read is
+  unchanged. Only `read` acknowledges. A single oversized legacy delivery is
+  returned whole with `oversized:true` so paging always makes progress.
+- MCP resources: pages default to 20 records within roughly 8 KiB, including pool
+  summaries. Pass `cursor` for more. An oversized single record remains whole
+  and is marked `oversized:true`. HTTP catalogs remain complete.
+- MCP sessions: summaries are bounded to 8 KiB; `detail:true` returns full session
+  metadata for the requested search and limit. `session-read` defaults to 10
+  complete events. Pass its `previous` as `before` for older events, or use `after`
+  for newer ones. Both event directions accept `limit=1..200`. Raw HTTP retains
+  its default of 60 events.
+
+Pages describe a changing system, not a snapshot. New records before a cursor
+appear on a fresh first-page read. Paging on an older linked host may return its
+legacy response until that host is upgraded. These views do not change ownership,
+privacy checks, receipt validation, or durable retention.
+
 ## Driver API
 
 Workers receive only the resource credential for their current claim. It is an
@@ -64,7 +96,7 @@ The coordinator separately holds the driver's control credential. Control routes
 | Route | Contract |
 | --- | --- |
 | GET `/control/status` | Driver instance, bound authority, highest epoch/generation, active claim |
-| POST `/control/activate` | `{instance,authority,epoch,generation,claimId,credentialHash}` |
+| POST `/control/activate` | `{instance,authority,epoch,generation,claimId,credentialHash,holder?}` |
 | POST `/control/revoke` | `{instance,authority,epoch,generation,claimId}` |
 | GET `/control/receipts/{id}` | Receipt metadata for acceptance validation |
 | GET `/control/artifacts/{id}` | Stored artifact content |
@@ -146,8 +178,10 @@ separately provisioned credential, not merely seeing a UUID.
 
 ## Reservation windows (0.6)
 
-`resources` on `/v1/collaboration` advertises `reservation-windows-v1` in
-`capabilities`. Verify this on the owning host before sending a window to it;
+`capabilities` on `/v1/collaboration` returns `reservation-windows-v1` without
+fetching the resource catalog. Older hosts advertise it through `resources`; the
+client falls back only when the lightweight operation is unsupported. Verify this
+on the owning host before sending a window to it;
 older hosts do not understand the new field. `reserve` accepts `durationMs`
 (1 second to 30 days), mutually exclusive with `leaseMs`. CLI, MCP and
 `AccordClient.reserve` default to a one-hour window. Raw legacy HTTP requests
@@ -161,3 +195,98 @@ from now, including conversion of a live heartbeat lease. It never shortens a
 previous deadline; same-key retries never move it again. Ownership limits,
 owner authentication, session revocation and confirmed recovery still apply.
 Compatibility resource managers reject windows with `WINDOW_UNSUPPORTED`.
+
+## Workload observations (0.7.x)
+
+A host administrator posts `workload-report` to `/v1/collaboration` with
+`{key,source,ttlMs?,items}`; each report replaces the source's previous report
+and lives in memory until `ttlMs` (10 s–1 h, default 3 min) — nothing is
+persisted, so senders re-report periodically. Items are bounded (`id` ≤120,
+`state` ∈ running/starting/stopping/stopped/suspended/failed/unknown, plus
+optional `node`, `container`, `model`, `since`, `by`, `operationId`, `note`).
+Reports surface under `workloads.reports` in host telemetry.
+
+Local `resources` and `reservation` answers gain a `workloads` object on each
+resource with a non-empty `hosts` list: `{observedAt, note:'Observed on the
+host; not ownership', hosts, items}`. Only these two read operations are
+enriched — reserve, release and other mutations return unmodified. These are
+observations only — they grant no ownership and never gate admission. See
+`docs/telemetry.md` for collection, host-name resolution and the owner-label
+precedence.
+
+Managed `prepare` bodies now include `holder:{label,address}` of the claim's
+actor. Providers may ignore unknown fields; LLooM does.
+## Scheduled messages (migration 21)
+
+`schedule` (worker/admin, idempotent by `key`) creates a durable schedule that
+delivers a message as the `accord-scheduler` principal: `{key, to?, text,
+wake?, at?, inMs?, everyMs?, startAt?, on?, expiresInMs?, maxFires?}`. `to`
+defaults to the caller's own address and is validated the way `send` validates
+its recipient; `wake` requests `native-prompt` delivery. Exactly one trigger:
+
+- `{at}` or `{inMs}`: one-shot; after downtime it fires once with a late note.
+- `{everyMs >= 60000, startAt?}`: repeats until expiry or `maxFires` (1-10000).
+- `{on:{event:'reservation',resource,states?}}`: `claim.active` maps to
+  `active`; `claim.released`, `claim.expired`, `claim.orphan_expired` and
+  `reservation.reclaimed` map to `released` (default both). Local resources
+  only; use `host` to create it on the owning host.
+- `{on:{event:'job',job,states?}}`: `job.updated` fires only on state change.
+- `{on:{event:'idle',session,idleMs>=60000}}`: fires once when a local
+  session's last activity exceeds `idleMs`, and re-arms on new activity.
+- `{on:{event:'topic',topic}}`: `topic-publish` `{topic,text?<=500}` —
+  rate-limited to 60 per actor per hour — fires matching schedules.
+
+Event triggers scan the durable `events` log in bounded batches, so nothing is
+lost while the coordinator is down. Events within 60 seconds coalesce into one
+message (`pending_events` keeps the last five summaries). One owner is limited
+to 50 active schedules (admin exempt), 60 firings per hour (later fires defer
+to the next minute) and 30-day expiry (default 7 days). A retired, expired or
+closed owner cancels its active schedules; a target that no longer exists at
+fire time marks the schedule `failed`. Each delivered message carries
+`scheduledBy` (the owner's address) and `scheduleId` in its envelope data, and
+its id is deterministic (`hash(scheduleId:firedCount)`), so a retry cannot
+double-send.
+
+`schedules` lists the caller's own schedules (`{all:true}` for admin);
+`schedule-cancel {id}` ends an owned or admin schedule. All three are
+forwardable, so agents on linked hosts schedule on the resource's own
+authority.
+
+## The agent record (migration 22)
+
+Participants in `find`/`sessions` carry an `agent` object: `{host:{authority,
+name}, client, tile?, title, titleSource, task?, previous?, native?}`.
+`client` is the name recorded at enrollment (`accord session open` passes `cli`,
+the MCP bridge passes the client's `clientInfo.name`, `accord run` the command
+basename). `tile` is a non-exclusive `agent_tiles` link `{id,role}` — `agent`
+for the tile's own bridge, `nested` for sessions opened inside it; a legacy
+`tessera` mailbox binding reads as an `agent` link. `native` is the mailbox
+binding, `task` the latest working/waiting job title (else the announced
+activity), and `previous` up to five earlier session addresses walked backwards
+through the supersession chain.
+
+Titles come from their origin. `title` is the linked Tessera tile view's
+title when the agent has a tile, else the agent's own session view title,
+else its label; `titleSource` is always `origin`. `session-title` renames at
+the source: it finds the subject's Tessera tile and enqueues a `kind:"rename"`
+bridge delivery to it, returning `{rename:"requested",tile,title,session}`
+and emitting `session.rename-requested`. It refuses with `RENAME_UNSUPPORTED`
+when the subject has no tile, when the tile view reports `rename:"unsupported"`
+(the tile's `renameReason` becomes the message), or when an older Tessera
+reports no rename field ("Tessera on this host can't rename sources yet.");
+an empty title is `INVALID_INPUT` — a name can't be removed at the source.
+`kind:"rename"` is only ever created by `session-title`; `send` still coerces
+caller kinds to `message`/`notification`. Tile views report their rename
+support through `session-report` fields `rename` (`supported`|`unsupported`)
+and `renameReason`. `overseer-designate {address|null}` (admin) names the
+host's overseer; the current designation appears in the `overseer` answer.
+
+Native mailbox bindings are created only from an explicit trusted identity —
+the MCP client's own ID or `accord session open --native SOURCE:ID`. CLI
+enrollment never binds environment IDs (an inherited parent ID is ignored);
+when `TESSERA_TILE_ID` is present it records a `nested` tile link through the
+admin-only `session-link-tile {actor, tile, role}` operation.
+
+`find {local:true}` returns only this host's entry: no forwarding to linked
+hosts, even for admin. Adapters polling every few seconds for local tiles
+should pass it.

@@ -728,7 +728,7 @@
     updateChrome();
     const requests = [
       ["awareness", () => api("/v1/awareness")],
-      ["board", () => api(`/v1/board?after=${S.cursor}`)],
+      ["board", () => api(`/v1/board?active=true&after=${S.cursor}`)],
       ["directory", () => operation("find")],
       ["resources", () => operation("resources")],
       ["inbox", () => operation("inbox")],
@@ -1693,9 +1693,23 @@
       );
     const t = S.telemetry,
       host = t.host || {},
+      gpuDevices = Array.isArray(host.gpu?.devices) ? host.gpu.devices : [],
+      sharedGpuMemory =
+        gpuDevices.length > 0 &&
+        gpuDevices.every(
+          (d) =>
+            d?.memoryModel === "unified" ||
+            d?.memoryModel === "driver-reported-vram-and-gtt",
+        ),
       metrics = [
         ["CPU", host.cpu?.utilization, "%"],
         ["GPU", host.gpu?.utilization, "%"],
+        ...(!sharedGpuMemory &&
+        Number.isFinite(host.gpu?.memoryTotalMb) &&
+        host.gpu.memoryTotalMb > 0 &&
+        Number.isFinite(host.gpu?.memoryUsedMb)
+          ? [["VRAM", (host.gpu.memoryUsedMb / host.gpu.memoryTotalMb) * 100, "%"]]
+          : []),
         ["Memory", host.memory?.pressureUtilization, "%"],
         ["Temperature", host.gpu?.temperatureC ?? host.thermal?.hottestC, "°C"],
       ];
