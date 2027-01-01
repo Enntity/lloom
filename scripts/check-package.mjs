@@ -14,6 +14,8 @@ const npmCache = path.join(os.tmpdir(), 'lloom-npm-cache');
 const requiredFiles = [
   'LICENSE',
   'LICENSES/Apache-2.0.txt',
+  'LICENSES/MiaAI-Lab-MIT.txt',
+  'LICENSES/Tony-Deangelo-MIT.txt',
   'README.md',
   'CHANGELOG.md',
   'THIRD_PARTY_NOTICES.md',

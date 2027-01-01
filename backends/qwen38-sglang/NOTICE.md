@@ -8,8 +8,8 @@ patcher and ports that commit's token-id-0 abort, poisoned-prefix exclusion,
 and cache-reset guard. LLooM additionally makes the reset atomic across the
 radix tree, request pool, token allocator, and draft cache;
 resetting the radix tree alone can orphan one full-token page and one Mamba
-page after an aborted speculative request. All are used under that
-repository's MIT license.
+page after an aborted speculative request. All three use the
+[MIT license from Mia's AI Lab](../../LICENSES/MiaAI-Lab-MIT.txt).
 Their source SHA-256 values are:
 
 - `sm121_varlen.py`: `562610cf63f90ae666106c9f364812978ef039ac02ec9e7efc31e52a9de78e2b`
@@ -20,9 +20,9 @@ Their source SHA-256 values are:
 SGLang PR #36418 for the digest-pinned image's `TokenizerManager`. It retains
 scheduler-owned request IDs through HTTP stream cancellation so SGLang's
 existing delayed abort reaches the scheduler instead of burning compute until
-`max_tokens`. The port was taken from the MIT-licensed
-`hellojiaru/qwen38-flash-next-dual-gb10` v0.1.2-canary release and refuses to
-modify a source revision whose anchors do not match.
+`max_tokens`. The port comes from `hellojiaru/qwen38-flash-next-dual-gb10`
+v0.1.2-canary under [Apache-2.0](../../LICENSES/Apache-2.0.txt). It refuses
+to modify a source revision whose anchors do not match.
 
 LLooM's `apply-sm121-patches.py` installs those sources into the immutable,
 digest-pinned SGLang base image at managed-container creation time. It refuses
