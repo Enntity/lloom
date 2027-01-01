@@ -21,16 +21,17 @@ MTPLX's upstream NOTICE also identifies Apache-2.0 material from `vllm-metal` an
 
 ## MiaAI Lab DeepSeek V4 Flash DSpark Hotfixes
 
-The files under `backends/dspark-vllm/packs/miaai-ds4fv-7440c53/patches/`, `backends/dspark-vllm/packs/miaai-ds4fv-9414dd58-sp/patches/`, `backends/dspark-vllm/packs/miaai-ds4fv-9414dd58/patches/`, `backends/dspark-vllm/packs/miaai-ds4fv-f5665e8/patches/`, and `backends/dspark-vllm/packs/miaai-dsv4flash-d1b76251-defaults/patches/` are vendored from MiaAI Lab's two-DGX-Spark DeepSeek V4 Flash recipe. The adjacent LLooM manifests and pack runner provide provenance, compatibility, enablement policy, and integrity checks. The `miaai-dsv4flash-d1b76251` and earlier `miaai-dsv4flash-909776b5` packs remain packaged for recipe rollback:
+The files under `backends/dspark-vllm/packs/miaai-ds4fv-dfa4a92/patches/`, `backends/dspark-vllm/packs/miaai-ds4fv-7440c53/patches/`, `backends/dspark-vllm/packs/miaai-ds4fv-9414dd58-sp/patches/`, `backends/dspark-vllm/packs/miaai-ds4fv-9414dd58/patches/`, `backends/dspark-vllm/packs/miaai-ds4fv-f5665e8/patches/`, and `backends/dspark-vllm/packs/miaai-dsv4flash-d1b76251-defaults/patches/` are vendored from MiaAI Lab's two-DGX-Spark DeepSeek V4 Flash recipe. The adjacent LLooM manifests and pack runner provide provenance, compatibility, enablement policy, and integrity checks. The `miaai-dsv4flash-d1b76251` and earlier `miaai-dsv4flash-909776b5` packs remain packaged for recipe rollback:
 
 - Project: DeepSeek-v4-Flash-DSpark-2x-DGX-Spark
 - Source: <https://github.com/MiaAI-Lab/DeepSeek-v4-Flash-DSpark-2x-DGX-Spark>
-- Current Vision revision: `7440c53c1f0352886e47b1909051784879fa0a24`
+- Current Vision revision: `dfa4a92fcf10f19349fb65a608e476db5c0369d1`
+- Archived Vision revision: `7440c53c1f0352886e47b1909051784879fa0a24`
 - Archived Vision revision: `9414dd58b0b34548032dfd30f5aa13c37f6b93b8`
 - Archived Vision revision: `f5665e8bcde8304654c77a7d58069fdd677198f9`
 - Current text-lane revision: `d1b76251535daef578d8751b04b39c29ad7ecdf9`
 - Archived revision: `909776b5f43154e373efe1ba6cd8d61a1d17515d`
-- License: MIT
+- License: [MIT, Copyright (c) 2026 Tony Deangelo](LICENSES/Tony-Deangelo-MIT.txt)
 
 Some patch payloads modify or reproduce small portions of vLLM and retain their Apache-2.0 lineage; see [`LICENSES/Apache-2.0.txt`](LICENSES/Apache-2.0.txt). The stock vLLM source fixtures under the Vision packs' `scripts/fixtures/` directories also retain their Apache-2.0 headers and license. LLooM adapts the launch integration and testability without representing these hotfixes as an official vLLM release.
 
@@ -46,7 +47,7 @@ sidecar-coexistence memory profile:
 - Revisions: `0e2e78f3de83624e6733b918724da27fc9040156` (vendored overlays) and
   `eb0469fbb2b49fd7c025f594a3339a121e58f7a9` (built by
   `build-mia-image.sh` and reapplied by `entrypoint.sh`)
-- License: MIT at both revisions
+- License: [MIT, Copyright (c) 2026 Mia's AI Lab](LICENSES/MiaAI-Lab-MIT.txt) at both revisions
 
 MiaAI relicensed this recipe to AGPL-3.0 for contributions from 2026-09-07
 (upstream `LICENSE` changed in `47e5bb4`); only material from the MIT
@@ -68,12 +69,17 @@ sidecar-oriented memory profile:
 
 - Project: Qwen3.8-Flash-Next-Dual-DGX-Sparks
 - Source: <https://github.com/MiaAI-Lab/Qwen3.8-Flash-Next-Dual-DGX-Sparks>
-- Revision: `f87d586e269df171089a879ee33a5356c0570e70`
-- License: MIT
+- Vendored revision: `0f950012c8d8323acac9a08846a32ef7953f5f62`
+- Earlier recipe revision: `f87d586e269df171089a879ee33a5356c0570e70`
+- License: [MIT, Copyright (c) 2026 Mia's AI Lab](LICENSES/MiaAI-Lab-MIT.txt) at both revisions
 
 The vendored files retain their upstream technical commentary. The adjacent
-`NOTICE.md` records exact source hashes. These patches are an SM121 community
+[notice](backends/qwen38-sglang/NOTICE.md) records exact source hashes. These patches are an SM121 community
 compatibility path, not an official SGLang or Qwen release.
+
+The separate `apply_disconnect_lifecycle_fix.py` backport comes from
+[hellojiaru/qwen38-flash-next-dual-gb10 v0.1.2-canary](https://github.com/hellojiaru/qwen38-flash-next-dual-gb10/blob/v0.1.2-canary/patches/apply_disconnect_lifecycle_fix.py)
+under [Apache-2.0](LICENSES/Apache-2.0.txt).
 
 ## ResembleAI Chatterbox
 
